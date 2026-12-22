@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -14,15 +13,12 @@ import (
 	"phoned/internal/catalog"
 	"phoned/internal/config"
 	"phoned/internal/gateway"
+	"phoned/internal/sched"
 	"phoned/internal/state"
-	"phoned/internal/supervisor"
 	"phoned/internal/tmuxctl"
 )
 
-var (
-	errBadWindow = errors.New("no such window")
-	validColor   = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
-)
+var errBadWindow = errors.New("no such window")
 
 // changed publishes the result of an action to every open home screen.
 func (s *Server) changed() { s.hub.Kick() }
@@ -66,6 +62,7 @@ type appFields struct {
 	Env         *map[string]string `json:"env"`
 	Autorestart *string            `json:"autorestart"`
 	Schedule    *string            `json:"schedule"`
+	Zone        *string            `json:"zone"`
 	Web         *string            `json:"web"`
 	Path        *string            `json:"path"`
 }
@@ -76,7 +73,7 @@ func (f appFields) apply(a *state.App) error {
 		from *string
 		to   *string
 	}{{f.Name, &a.Name}, {f.Kind, &a.Kind}, {f.Icon, &a.Icon}, {f.Color, &a.Color}, {f.Cmd, &a.Cmd},
-		{f.Cwd, &a.Cwd}, {f.Autorestart, &a.Autorestart}, {f.Schedule, &a.Schedule}, {f.Web, &a.Web}, {f.Path, &a.Path}} {
+		{f.Cwd, &a.Cwd}, {f.Autorestart, &a.Autorestart}, {f.Schedule, &a.Schedule}, {f.Zone, &a.Zone}, {f.Web, &a.Web}, {f.Path, &a.Path}} {
 		if p.from != nil {
 			*p.to = strings.TrimSpace(*p.from)
 		}
@@ -87,28 +84,16 @@ func (f appFields) apply(a *state.App) error {
 	if a.Autorestart == "" {
 		a.Autorestart = "off"
 	}
-	switch {
-	case a.Name == "" || a.Cmd == "":
-		return errors.New("an app needs a name and a command")
-	case len(a.Name) > 80:
-		return errors.New("that name is too long")
-	case a.Autorestart != "off" && a.Autorestart != "on-crash" && a.Autorestart != "always":
-		return errors.New("autorestart must be off, on-crash, or always")
-	case a.Kind != "" && a.Kind != state.KindWeb && a.Kind != state.KindTerminal && a.Kind != state.KindService:
-		return errors.New("kind must be web, terminal, or service")
-	case a.Kind == state.KindWeb && a.Web == "":
-		return errors.New("a web app needs the port its page is on")
-	case a.Color != "" && !validColor.MatchString(a.Color):
-		return errors.New("color must look like #3366ff")
+	if err := a.Check(); err != nil {
+		return err
 	}
-	for k := range a.Env {
-		if k == "" || strings.ContainsAny(k, "= \x00") {
-			return fmt.Errorf("%q is not a valid variable name", k)
-		}
+	// Browsers name their zone; one that nobody knows is no use.
+	if _, err := time.LoadLocation(a.Zone); err != nil || a.Schedule == "" {
+		a.Zone = ""
 	}
 	if a.Schedule != "" {
-		if err := supervisor.ValidateSchedule(a.Schedule); err != nil {
-			return fmt.Errorf("bad schedule: %w", err)
+		if _, err := sched.Parse(*a); err != nil {
+			return fmt.Errorf("the schedule doesn't work: %w", err)
 		}
 	}
 	return gateway.Check(*a)
@@ -348,6 +333,17 @@ func (s *Server) handleNewWindow(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 201, map[string]string{"id": id})
 }
 
+// handleGetWindow describes a terminal as it is right now. The list that open
+// pages have may be a few seconds old.
+func (s *Server) handleGetWindow(w http.ResponseWriter, r *http.Request) {
+	win, err := s.freeWindow(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, 404, err)
+		return
+	}
+	writeJSON(w, 200, win)
+}
+
 // freeWindow finds a window that isn't an app's. App windows are only ever
 // closed through the app, or its state would be lost.
 func (s *Server) freeWindow(id string) (tmuxctl.Window, error) {
@@ -410,6 +406,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 	var req struct {
+		Name      *string   `json:"name"`
 		NtfyTopic *string   `json:"ntfy_topic"`
 		Wallpaper *string   `json:"wallpaper"`
 		Home      *[]string `json:"home"`
@@ -422,6 +419,10 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	settings, err := state.UpdateSettings(func(st *state.Settings) {
+		if req.Name != nil {
+			name := []rune(strings.Join(strings.Fields(*req.Name), " "))
+			st.Name = string(name[:min(len(name), 40)])
+		}
 		if req.NtfyTopic != nil {
 			t := strings.TrimSpace(*req.NtfyTopic)
 			if t != "" && !strings.HasPrefix(t, "http://") && !strings.HasPrefix(t, "https://") {

@@ -28,6 +28,8 @@ function loadXterm() {
 }
 
 const HISTORY = 5000;
+const FONT = 'ui-monospace, "SF Mono", "Cascadia Mono", "Roboto Mono", "Noto Sans Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace';
+const fontSize = () => +(saved.get("termsize") || (COARSE ? 13 : 14));
 
 class Term {
   /* where: "window=@5" or "app=id" */
@@ -40,6 +42,14 @@ class Term {
     Term.all.add(this);
   }
   static all = new Set();
+  /* How many columns a terminal has on this screen, without opening one.
+   * The server gives new windows that width, or the first lines a program
+   * prints would be out of sight as soon as a phone looks at them. */
+  static columns() {
+    const c = h("canvas").getContext("2d");
+    c.font = `${fontSize()}px ${FONT}`;
+    return Math.max(0, Math.floor((innerWidth - 2 * PAD) / c.measureText("W").width));
+  }
 
   say(text, ...more) {
     this.note.hidden = !text;
@@ -49,8 +59,7 @@ class Term {
   build() {
     if (this.closed) return;
     const t = this.t = new Terminal({
-      theme: TERM_THEME, fontSize: +(saved.get("termsize") || (COARSE ? 13 : 14)), lineHeight: 1.15,
-      fontFamily: 'ui-monospace, "SF Mono", "Cascadia Mono", "Roboto Mono", "Noto Sans Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace',
+      theme: TERM_THEME, fontSize: fontSize(), fontFamily: FONT, lineHeight: 1.15,
       cursorBlink: true, scrollback: HISTORY, macOptionIsMeta: true, allowProposedApi: true,
     });
     t.open(this.box);
@@ -333,7 +342,9 @@ class Term {
     clearTimeout(this.timer);
     this.watch?.disconnect();
     this.ws?.close();
-    this.t?.dispose();
+    // A little later: xterm.js trips over its own timers if it goes at once.
+    const t = this.t;
+    if (t) setTimeout(() => t.dispose(), 50);
     this.box.remove();
     this.note.remove();
   }

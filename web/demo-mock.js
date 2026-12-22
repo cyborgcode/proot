@@ -21,7 +21,7 @@ const lines = {
 const apps = [
   { id: "telegram-bot", name: "Telegram bot", kind: "service", icon: "🤖", color: "#1689b5", cmd: "python3 bot.py", cwd: "~/bot", autorestart: "on-crash", status: "running", has_window: true, started_at: ago(3300), cpu: 1.4, mem: 46e6 },
   { id: "home-page", name: "Home page", kind: "web", web: "3000", icon: "globe", color: "#d9692c", cmd: "npm start", cwd: "~/site", autorestart: "on-crash", status: "running", has_window: true, started_at: ago(800), cpu: 0.3, mem: 88e6 },
-  { id: "price-watch", name: "Price watch", kind: "service", icon: "🛒", color: "#7a4fd0", cmd: "node watch.js", cwd: "~/watch", autorestart: "off", schedule: "0 3 * * *", status: "exited", exit_code: 0, has_window: true, started_at: ago(500), ended_at: ago(498) },
+  { id: "price-watch", name: "Price watch", kind: "service", icon: "🛒", color: "#7a4fd0", cmd: "node watch.js", cwd: "~/watch", autorestart: "off", schedule: "0 3 * * *", zone: Intl.DateTimeFormat().resolvedOptions().timeZone, status: "exited", exit_code: 0, has_window: true, started_at: ago(500), ended_at: ago(498) },
   { id: "webhook", name: "Webhook", kind: "service", color: "#a8322d", cmd: "./server --port 4000", cwd: "~/hooks", autorestart: "on-crash", status: "crashloop", exit_code: 1, restarts: 4, has_window: true, has_crash_log: true, started_at: ago(41), ended_at: ago(41) },
   { id: "discord-relay", name: "Discord relay", kind: "service", color: "#5a6b86", cmd: "python3 relay.py", autorestart: "always", status: "killed", started_at: ago(700) },
 ];
@@ -42,7 +42,7 @@ function place(id) { if (!settings.home.includes(id)) settings.home = [...settin
 const feeds = new Set();
 const say = (f, m) => f.onmessage?.({ data: JSON.stringify(m) });
 function nextRun() { const d = new Date(); d.setHours(3, 0, 0, 0); if (d < new Date()) d.setDate(d.getDate() + 1); return d.toISOString(); }
-const state = () => ({ t: "state", settings, host: { name: "galaxy-s10", version: "demo", arch: "arm64", android: true },
+const state = () => ({ t: "state", settings, host: { name: settings.name || "old-phone", version: "demo", arch: "arm64", android: true },
   apps: apps.map((a) => ({ ...a, next_run: a.schedule ? nextRun() : undefined })) });
 const sys = () => ({ cores: 8, mem_total: 7.6e9, mem_free: 3.1e9 - 1e8 * Math.random(), disk_total: 118e9, disk_free: 64e9, battery: 82, charging: true });
 const changed = () => { for (const f of feeds) { say(f, state()); if (f.want.windows) say(f, { t: "windows", list: windows }); } };
@@ -105,6 +105,7 @@ async function answer(method, path, body) {
       return {};
     case "POST restart-killed": apps.filter((x) => x.status === "killed").forEach(start); changed(); return {};
     case "POST windows": { const w = { id: "@" + nextWindow++, name: "bash", session: "phoned", command: "bash", path: "/root" }; windows = [...windows, w]; changed(); return { id: w.id }; }
+    case "GET windows": return windows.find((w) => w.id === id) || fail(404, "no such window");
     case "DELETE windows": windows = windows.filter((w) => w.id !== id); changed(); return {};
   }
   return fail(404, "not part of the demo");
@@ -127,7 +128,7 @@ const commands = {
   ls: () => "\x1b[1;34mMemos  Music  Photos  bot  site\x1b[0m  backup.sh  readme.txt",
   cat: (f) => files[f] || `cat: ${f || ""}: No such file or directory`,
   echo: (...a) => a.join(" ").replace(/^(['"])(.*)\1$/, "$2"),
-  date: () => new Date().toString(), pwd: () => "/root", whoami: () => "root", uname: () => "Linux galaxy-s10 aarch64 GNU/Linux",
+  date: () => new Date().toString(), pwd: () => "/root", whoami: () => "root", uname: () => "Linux old-phone aarch64 GNU/Linux",
   uptime: () => "up 12 days, 4:31, load average: 0.31, 0.28, 0.24",
   ps: () => ["  PID COMMAND", ...apps.filter((a) => a.status === "running").map((a, i) => String(4120 + i * 37).padStart(5) + " " + a.cmd)].join("\n"),
   seq: (n) => Array.from({ length: Math.min(+n || 10, 5000) }, (_, i) => i + 1).join("\n"),
@@ -136,7 +137,7 @@ const commands = {
 };
 class Shell0 {
   constructor(out, exit) { Object.assign(this, { out, exit, line: "", past: [], at: 0 }); out("\x1b[2mA pretend shell: nothing here is real. Type help.\x1b[0m\r\n"); this.prompt(); }
-  prompt() { this.out("\x1b[32mroot@galaxy-s10\x1b[0m:\x1b[34m~\x1b[0m# "); }
+  prompt() { this.out("\x1b[32mroot@old-phone\x1b[0m:\x1b[34m~\x1b[0m# "); }
   replace(s) { this.out("\b \b".repeat(this.line.length) + s); this.line = s; }
   take(s) {
     const go = s.match(/^\x1b(?:\[|O)([AB])$/);

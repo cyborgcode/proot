@@ -108,8 +108,10 @@ const group = (title, ...rows) => h("section.group", title && h("h2", title), h(
 
 /* ---------- Store ---------- */
 
+const GUIDE = "https://github.com/cyborgcode/proot/blob/HEAD/docs/store-apps.md";
 let storeAsk;
-function store() {
+function store({ again } = {}) {
+  if (again) storeAsk = null;
   return storeAsk ||= api("GET", "/api/store").then((r) => (S.store = r.apps), (e) => { storeAsk = null; throw e; });
 }
 const installed = (e) => S.apps.find((a) => a.catalog === e.id);
@@ -133,27 +135,33 @@ Views.store = (win) => {
     if (failed) return body.replaceChildren(h("p.blank", failed));
     if (!S.store) return body.replaceChildren(h("p.blank", "Loading"));
     const hit = S.store.filter((e) => !query || [e.name, e.tagline, e.about, e.category].join(" ").toLowerCase().includes(query));
-    const cats = [...new Set(hit.map((e) => e.category))];
+    const cats = [...new Set(hit.filter((e) => !e.folder).map((e) => e.category))];
+    const row = (e) => h("div.row.tap" + (e.problem ? ".bad" : ""), { onclick: () => detail(e) }, tile(e),
+      h("button.words", { "aria-label": "About " + e.name }, h("b", e.name), h("small", e.problem || e.tagline || e.folder)), !e.problem && getButton(e));
     body.replaceChildren(
       ...(hit.length ? [] : [h("p.blank", `Nothing here matches “${query}”. You can still add any program yourself.`)]),
-      ...cats.map((c) => group(c, hit.filter((e) => e.category === c).map((e) =>
-        h("div.row.tap", { onclick: () => detail(e) }, tile(e), h("button.words", { "aria-label": "About " + e.name }, h("b", e.name), h("small", e.tagline)), getButton(e))))),
-      group("Your own", h("div.row.tap", { onclick: () => editApp() }, tile({ name: "+", icon: "plus", color: "#39445c" }),
-        h("button.words", h("b", "Add your own app"), h("small", "A bot, a script, a server: anything you can start with a command")), icon("next"))));
+      ...cats.map((c) => group(c, hit.filter((e) => !e.folder && e.category === c).map(row))),
+      group("Your own", hit.filter((e) => e.folder).map(row),
+        h("div.row.tap", { onclick: () => editApp() }, tile({ name: "+", icon: "plus", color: "#39445c" }),
+          h("button.words", h("b", "Add your own app"), h("small", "A bot, a script, a server: anything you can start with a command")), icon("next")),
+        h("a.row.tap", { href: GUIDE, target: "_blank", rel: "noreferrer" }, tile({ name: "Store", icon: "store", color: "#39445c" }),
+          h("span.words", h("b", "Make an app for the store"), h("small", "One that installs with a tap. The guide is on GitHub")), icon("open"))));
   }
   function detail(e) {
     const l = sheet({ title: e.name, sub: e.tagline, body: h("div.detail",
+      e.problem && h("p.callout", icon("alert"), h("span", h("b", "It can't be installed yet. "), e.problem, ".")),
       e.experimental && h("p.callout", icon("alert"), h("span", h("b", "Experimental. "), e.experimental)),
-      h("p", e.about),
+      e.about && h("p", e.about),
       e.notes && h("ul", e.notes.map((n) => h("li", n))),
-      h("dl", h("dt", "Takes up"), h("dd", e.size), h("dt", "Version"), h("dd", e.version),
-        h("dt", "Website"), h("dd", h("a", { href: e.homepage, target: "_blank", rel: "noreferrer" }, new URL(e.homepage).hostname)))),
-      foot: getButton(e) });
-    l.el.querySelector("footer .get").addEventListener("click", () => l.close());
+      h("dl", e.size && [h("dt", "Takes up"), h("dd", e.size)], !e.problem && [h("dt", "Version"), h("dd", e.version)],
+        /^https?:/.test(e.homepage) && [h("dt", "Website"), h("dd", h("a", { href: e.homepage, target: "_blank", rel: "noreferrer" }, new URL(e.homepage).hostname))],
+        e.folder && [h("dt", "Folder"), h("dd", e.folder)])),
+      foot: !e.problem && getButton(e) });
+    l.el.querySelector("footer .get")?.addEventListener("click", () => l.close());
   }
   const offs = [on("apps", draw)];
   draw();
-  store().then(draw, (e) => { failed = e.message; draw(); });
+  store({ again: true }).then(draw, (e) => { if (!S.store) failed = e.message; draw(); });
   return { show: draw, close: () => offs.forEach((f) => f()) };
 };
 
@@ -229,12 +237,16 @@ Views.settings = (win) => {
     h("button", { role: "radio", "data-paper": id, "aria-label": name, title: name, onclick: () => { document.documentElement.dataset.wallpaper = id; mark(id); patch({ wallpaper: id }); } })));
   const mark = (id) => papers.querySelectorAll("button").forEach((b) => b.setAttribute("aria-checked", String(b.dataset.paper === id)));
 
+  const name = h("input", { placeholder: S.host.name || "", value: S.settings.name || "", maxlength: 40, autocomplete: "off", "aria-label": "Name of this server" });
+  const naming = h("form.stack", { onsubmit: (e) => { e.preventDefault(); patch({ name: name.value }, "Saved").then((r) => { if (r) name.value = r.name || ""; }); } },
+    h("div.join", name, h("button.primary", "Save")));
+
   const topic = h("input", { placeholder: "my-phone-alerts", autocomplete: "off", spellcheck: "false", "aria-label": "ntfy topic", value: S.settings.ntfy_topic || "" });
   const alerts = h("form.stack", { onsubmit: (e) => { e.preventDefault(); patch({ ntfy_topic: topic.value }, "Saved").then((r) => { if (r) topic.value = r.ntfy_topic || ""; }); } },
     h("p", "Get a push message when an app crashes or Android closes it. Install the ", h("a", { href: "https://ntfy.sh", target: "_blank", rel: "noreferrer" }, "ntfy app"), ", subscribe to a topic only you know, and enter it here."),
     h("div.join", topic, h("button.primary", "Save")));
 
-  const size = h("output", saved.get("termsize") || (COARSE ? "13" : "14"));
+  const size = h("output", fontSize());
   const step = (by) => () => {
     const n = Math.min(24, Math.max(8, +size.textContent + by));
     size.textContent = n;
@@ -244,6 +256,7 @@ Views.settings = (win) => {
   const link = h("small"), about = h("small");
   const full = document.fullscreenEnabled && h("button", { onclick: () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()) }, icon("full"), "Toggle");
   body.append(
+    group("Name", naming),
     group("Wallpaper", papers),
     group("Alerts", alerts),
     group("Display",
@@ -270,6 +283,10 @@ Views.settings = (win) => {
 const KINDS = [["web", "Web page", "It serves a page on a port"], ["terminal", "Terminal", "You use it in a terminal"], ["service", "Background", "It just runs, like a bot"]];
 
 async function editApp(a, { window: w } = {}) {
+  if (w) { // as it is now: someone may have just changed to another folder
+    w = await attempt(() => api("GET", "/api/windows/" + encodeURIComponent(w.id)));
+    if (!w) return;
+  }
   let full = { kind: "service", autorestart: w ? "off" : "on-crash", cwd: w?.path || "", cmd: w?.start_command || "", name: w?.start_command ? w.name : "" };
   if (a) {
     full = await attempt(() => api("GET", "/api/apps/" + a.id));
@@ -303,6 +320,12 @@ async function editApp(a, { window: w } = {}) {
   const takeover = w && h("label.check", h("input", { type: "checkbox", checked: true }), "Close the terminal it runs in now, and start it again as an app");
   const errors = h("p.error", { role: "alert", hidden: true });
 
+  // A schedule means the time where it was written, not where the server is.
+  const here = Intl.DateTimeFormat().resolvedOptions().timeZone || "", zone = h("span");
+  const schedule = f("schedule", { placeholder: "0 3 * * *" }), moved = () => schedule.value.trim() !== (full.schedule || "");
+  schedule.oninput = () => { zone.textContent = (moved() || !full.schedule ? here : full.zone) || "server"; };
+  schedule.oninput();
+
   const form = h("form.form", { id: "appform", onsubmit: save },
     h("div.looks", preview, h("div", field("Name", name), h("div.pair", field("Icon", glyph), h("div.field", h("span", "Color"), swatches)))),
     field("Command", f("cmd", { rows: 2, required: true, placeholder: "python3 bot.py" })),
@@ -310,7 +333,7 @@ async function editApp(a, { window: w } = {}) {
     h("div.field", h("span", "What it is"), kinds), web,
     field("When it ends", restart),
     h("details", { open: !!(full.schedule || full.env || full.path) }, h("summary", "More"),
-      field("Schedule", f("schedule", { placeholder: "0 3 * * *" }), "Cron format. This example starts it every day at 3:00."),
+      field("Schedule", schedule, ["Cron format, in ", zone, " time. 0 3 * * * starts it every day at 3:00."]),
       field("Variables", env, "One NAME=value per line."),
       field("Start page", f("path", { placeholder: "/" }), "For web pages that don't start at /.")),
     takeover, errors);
@@ -329,6 +352,7 @@ async function editApp(a, { window: w } = {}) {
       vars[i < 0 ? line : line.slice(0, i).trim()] = i < 0 ? "" : line.slice(i + 1);
     }
     const body = { ...d, kind, color, env: vars, web: kind === "web" ? d.web : a?.web && kind === a.kind ? a.web : "" };
+    if (moved()) body.zone = here;
     if (w) body.takeover = takeover.querySelector("input").checked;
     try {
       const r = a ? await api("PATCH", "/api/apps/" + a.id, body)

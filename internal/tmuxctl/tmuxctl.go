@@ -6,6 +6,7 @@
 package tmuxctl
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -14,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // sep and rec delimit fields and records in -F output. They must be
@@ -40,6 +42,20 @@ type Window struct {
 	Dead         bool   `json:"dead,omitempty"`
 	Path         string `json:"path"`
 	StartCommand string `json:"start_command,omitempty"` // empty for a plain shell
+}
+
+// Check reports whether there is a tmux to work with. Inside proot-distro
+// PATH ends with Termux's own programs, but its tmux doesn't count: it would
+// open Termux's shells instead of this system's.
+func Check() error {
+	path, err := exec.LookPath("tmux")
+	if _, e := os.Stat("/etc/os-release"); e == nil && strings.Contains(path, "/com.termux/") {
+		err = exec.ErrNotFound
+	}
+	if err != nil {
+		return errors.New("tmux is missing; install it with: apt install tmux")
+	}
+	return nil
 }
 
 // run always passes -u: in a non-UTF-8 locale, common inside a fresh proot
@@ -116,15 +132,22 @@ func NewWindow(session, name, cwd string, cmd []string) (windowID string, err er
 
 	creating.Lock() // or two at once would both try to create the session
 	defer creating.Unlock()
-	args := append([]string{"new-window", "-d", "-t", "=" + session + ":"}, opts...)
-	out, err := run(args...)
-	if err != nil && (noServer(out) || strings.Contains(out, "can't find")) {
-		var setup []string
-		if noServer(out) {
-			setup = serverDefaults()
+	var out string
+	for try := 0; ; try++ {
+		out, err = run(append([]string{"new-window", "-d", "-t", "=" + session + ":"}, opts...)...)
+		if err != nil && (noServer(out) || strings.Contains(out, "can't find")) {
+			var setup []string
+			if noServer(out) {
+				setup = serverDefaults()
+			}
+			out, err = run(append(append(setup, "new-session", "-d", "-s", session), opts...)...)
 		}
-		args = append(append(setup, "new-session", "-d", "-s", session), opts...)
-		out, err = run(args...)
+		if err == nil || try == 10 {
+			break
+		}
+		// When the last window was closed just now, the server is on its way
+		// out, and has several ways to say so.
+		time.Sleep(30 * time.Millisecond)
 	}
 	if err != nil {
 		return "", err
@@ -193,6 +216,24 @@ func KillWindow(windowID string) error {
 	}
 	_, err := run("kill-window", "-t", windowID)
 	return err
+}
+
+// PaneWindow returns the window a pane is in. If cols isn't 0 it also makes
+// the window that wide, until somebody looks at it.
+func PaneWindow(paneID string, cols int) string {
+	cmds := [][]string{{"display-message", "-p", "-t", paneID, "#{window_id}"}}
+	if cols > 0 {
+		cmds = append(cmds,
+			[]string{"resize-window", "-t", paneID, "-x", strconv.Itoa(cols)},
+			// That pinned the size. Let it follow the viewers again.
+			[]string{"set-option", "-w", "-t", paneID, "window-size", "latest"})
+	}
+	out, _ := run(sequence(cmds...)...)
+	id, _, _ := strings.Cut(out, "\n")
+	if !ValidWindow(id) {
+		return ""
+	}
+	return id
 }
 
 // Capture returns the visible screen plus the last `lines` of scrollback,
@@ -268,7 +309,8 @@ func History(windowID string, lines int) (text string, alt bool, err error) {
 // AttachCommand builds a tmux client that shows exactly one window in a
 // session of its own: no status line, no prefix key, no effect on what
 // other clients look at. The session disappears with the client, and the
-// client exits when the window closes.
+// client exits when the window closes. That the session goes when nobody is
+// attached is set before attaching: the client may be gone again by then.
 func AttachCommand(windowID, view string, cols, rows int) *exec.Cmd {
 	session := ViewPrefix + view
 	args := []string{"-u"}
@@ -289,8 +331,8 @@ func AttachCommand(windowID, view string, cols, rows int) *exec.Cmd {
 		[]string{"set-option", "-t", session, "prefix2", "None"},
 		[]string{"set-option", "-t", session, "mouse", "off"},
 		[]string{"set-option", "-w", "-t", windowID, "window-size", "latest"},
-		[]string{"attach-session", "-t", session},
 		[]string{"set-option", "-t", session, "destroy-unattached", "on"},
+		[]string{"attach-session", "-t", session},
 	)...)
 
 	cmd := exec.Command("tmux", args...)

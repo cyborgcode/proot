@@ -9,6 +9,7 @@
 //	  state/<id>.stopped flag: user asked for this app to stay down
 //	  state/<id>.restart flag: relaunch as soon as the app exits
 //	  apps/<id>/         files of an app installed from the store ($APP_DIR)
+//	  store/<id>/        the user's own store apps: app.json and install.sh
 //	  run/<id>.sock      private socket for an app's web page ($APP_SOCK)
 //	  runtime/           language runtimes shared by store apps
 package config
@@ -45,6 +46,8 @@ func CrashFile(id string) string   { return filepath.Join(StateDir(), id+".crash
 func StoppedFlag(id string) string { return filepath.Join(StateDir(), id+".stopped") }
 func RestartFlag(id string) string { return filepath.Join(StateDir(), id+".restart") }
 func AppDir(id string) string      { return filepath.Join(Dir(), "apps", id) }
+func StoreDir() string             { return filepath.Join(Dir(), "store") }
+func StoreCopy(id string) string   { return filepath.Join(AppDir(id), ".store.json") }
 func InstallMark(id string) string { return filepath.Join(AppDir(id), ".installed") }
 func EnvFile(id string) string     { return filepath.Join(AppDir(id), ".env.sh") }
 func RunDir() string               { return filepath.Join(Dir(), "run") }

@@ -164,7 +164,7 @@ const Live = {
   connect() {
     clearTimeout(this.timer);
     if (this.ws && this.ws.readyState < 2) return;
-    const ws = this.ws = new WebSocket(wsURL("/api/events?token=" + token));
+    const ws = this.ws = new WebSocket(wsURL(`/api/events?cols=${Term.columns()}&token=${token}`));
     ws.onopen = () => {
       this.tries = 0; this.pingAt = 0;
       this.sendWants(); this.ping();

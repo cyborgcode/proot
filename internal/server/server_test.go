@@ -24,13 +24,13 @@ import (
 	"phoned/internal/config"
 	"phoned/internal/runner"
 	"phoned/internal/state"
+	"phoned/internal/tmuxctl"
 )
 
 // The agent launches its own binary as the wrapper, which here is this test.
 func TestMain(m *testing.M) {
-	if len(os.Args) > 5 && os.Args[1] == "run" {
-		os.Setenv("PHONED_DIR", os.Args[5])
-		os.Exit(runner.Main(os.Args[3], len(os.Args) > 6))
+	if len(os.Args) > 1 && os.Args[1] == "run" {
+		os.Exit(runner.Main(os.Args[2:]))
 	}
 	os.Exit(m.Run())
 }
@@ -90,6 +90,9 @@ func (p *phoned) call(method, path string, in any, out any) int {
 
 type appInfo struct {
 	ID, Status, Line string
+	Name, Cmd        string
+	Update           bool
+	NextRun          *time.Time `json:"next_run"`
 	Restarts         int
 	HasWindow        bool   `json:"has_window"`
 	StartedAt        string `json:"started_at"`
@@ -131,15 +134,23 @@ type terminal struct {
 
 func (p *phoned) terminal(where string) *terminal {
 	p.t.Helper()
-	c, _, err := websocket.DefaultDialer.Dial(strings.Replace(p.url, "http", "ws", 1)+"/api/term?cols=80&rows=24&token="+p.s.token+"&"+where, nil)
+	tm := p.dial(where)
+	// Old versions of tmux drop what is typed before there's a screen.
+	tm.until(func() bool { return tm.screen.Len() > 0 || tm.ended })
+	return tm
+}
+
+func (p *phoned) dial(where string) *terminal {
+	p.t.Helper()
+	if !strings.Contains(where, "cols=") {
+		where += "&cols=80&rows=24"
+	}
+	c, _, err := websocket.DefaultDialer.Dial(strings.Replace(p.url, "http", "ws", 1)+"/api/term?token="+p.s.token+"&"+where, nil)
 	if err != nil {
 		p.t.Fatal(err)
 	}
 	p.t.Cleanup(func() { c.Close() })
-	tm := &terminal{Conn: c}
-	// Old versions of tmux drop what is typed before there's a screen.
-	tm.until(func() bool { return tm.screen.Len() > 0 || tm.ended })
-	return tm
+	return &terminal{Conn: c}
 }
 
 // until reads until ok says so or a few seconds pass.
@@ -459,6 +470,125 @@ func TestTerminal(t *testing.T) {
 	}
 }
 
+// TestShortVisits: a viewer may be gone again before tmux has let it in.
+func TestShortVisits(t *testing.T) {
+	p := start(t)
+	var win struct{ ID string }
+	p.call("POST", "/api/windows", nil, &win)
+	var all sync.WaitGroup
+	var staying []*terminal
+	for i := range 40 {
+		if i%5 == 0 {
+			staying = append(staying, p.dial("window="+win.ID))
+		}
+		tm := p.dial("window=" + win.ID)
+		all.Add(1)
+		go func() {
+			defer all.Done()
+			time.Sleep(time.Duration(i) * time.Millisecond)
+			tm.Close()
+		}()
+	}
+	all.Wait()
+	// Those who come while others leave aren't thrown out with them.
+	for i, tm := range staying {
+		if !tm.until(func() bool { return tm.screen.Len() > 0 }) || tm.ended {
+			t.Errorf("viewer %d never saw anything", i)
+		}
+		tm.Close()
+	}
+	sessions := func() string {
+		out, _ := exec.Command("tmux", "list-sessions", "-F", "#{session_name}").Output()
+		return string(out)
+	}
+	for end := time.Now().Add(5 * time.Second); strings.Contains(sessions(), tmuxctl.ViewPrefix); time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("%d sessions left behind", strings.Count(sessions(), tmuxctl.ViewPrefix))
+		}
+	}
+	if tm := p.terminal("window=" + win.ID); !tm.until(func() bool { return tm.screen.Len() > 0 }) {
+		t.Error("the window doesn't open any more")
+	}
+}
+
+// TestNarrowScreen: the first thing an app prints has to be in view on a
+// phone, even if longer lines follow.
+func TestNarrowScreen(t *testing.T) {
+	p := start(t)
+	page, _, err := websocket.DefaultDialer.Dial(strings.Replace(p.url, "http", "ws", 1)+"/api/events?cols=48&token="+p.s.token, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer page.Close()
+	if _, _, err := page.ReadMessage(); err != nil {
+		t.Fatal(err)
+	}
+	var app struct{ ID string }
+	p.call("POST", "/api/apps", map[string]any{"name": "Banner", "cmd": "echo CODE 1234; echo " + strings.Repeat("and more ", 12) + "; sleep 60"}, &app)
+	p.status(app.ID, "running")
+	screen := func() string {
+		out, _ := exec.Command("tmux", "capture-pane", "-p", "-t", app.ID).Output()
+		return string(out)
+	}
+	width := func(want string) {
+		t.Helper()
+		p.wait("the window to be "+want+" wide", func() bool {
+			out, _ := exec.Command("tmux", "display-message", "-p", "-t", app.ID, "#{window_width}").Output()
+			return strings.TrimSpace(string(out)) == want
+		})
+	}
+	p.wait("its output", func() bool { return strings.Contains(screen(), "and more") })
+	p.terminal("app=" + app.ID + "&cols=48&rows=30")
+	width("48")
+	if s := screen(); !strings.HasPrefix(s, "$ echo CODE 1234") {
+		t.Errorf("the first line is out of sight: %q", s)
+	}
+	// Its size isn't pinned: it follows whoever looks at it.
+	p.terminal("app=" + app.ID + "&cols=120&rows=40")
+	width("120")
+}
+
+// TestLastWindow: closing the last window ends the tmux server, and a new one
+// may be wanted in just that moment.
+func TestLastWindow(t *testing.T) {
+	start(t)
+	for i := range 40 {
+		id, err := tmuxctl.NewWindow(config.SessionName, "", "/", nil)
+		if err != nil {
+			t.Fatalf("window %d: %v", i, err)
+		}
+		if err := tmuxctl.KillWindow(id); err != nil {
+			t.Fatalf("closing window %d: %v", i, err)
+		}
+	}
+}
+
+// TestAdopt turns a terminal into an app that runs in the same folder.
+func TestAdopt(t *testing.T) {
+	p := start(t)
+	var win struct{ ID, Path string }
+	p.call("POST", "/api/windows", nil, &win)
+	dir, _ := filepath.EvalSymlinks(t.TempDir())
+	tm := p.terminal("window=" + win.ID)
+	tm.keys("cd '" + dir + "' && echo ar''rived\r")
+	if !tm.shows("arrived") {
+		t.Fatalf("screen: %q", tm.screen.String())
+	}
+	url := "/api/windows/" + strings.ReplaceAll(win.ID, "@", "%40")
+	if p.call("GET", url, nil, &win); win.Path != dir {
+		t.Errorf("the terminal is in %s, but it says %s", dir, win.Path)
+	}
+	var app struct{ ID, Error string }
+	if c := p.call("POST", url+"/adopt", map[string]any{"name": "Taken over", "cwd": win.Path, "cmd": "pwd; sleep 60", "takeover": true}, &app); c != 201 {
+		t.Fatalf("adopt: %d %s", c, app.Error)
+	}
+	p.status(app.ID, "running")
+	if !p.terminal("app=" + app.ID).shows(dir) {
+		t.Error("the app doesn't run in the terminal's folder")
+	}
+	p.wait("the old terminal to close", func() bool { return p.call("GET", url, nil, nil) == 404 })
+}
+
 func TestOpenWebApp(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("needs python3")
@@ -495,6 +625,75 @@ func TestOpenWebApp(t *testing.T) {
 	}
 }
 
+// People can make their own store apps, and work on them while phoned runs.
+func TestOwnStoreApp(t *testing.T) {
+	p := start(t)
+	folder := config.StoreDir() + "/hello"
+	write := func(name, text string) {
+		t.Helper()
+		os.MkdirAll(folder, 0o755)
+		if err := os.WriteFile(folder+"/"+name, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entry := func() (e struct{ ID, Name, Folder, Problem string }) {
+		var st struct {
+			Apps []struct{ ID, Name, Folder, Problem string }
+		}
+		p.call("GET", "/api/store", nil, &st)
+		for _, a := range st.Apps {
+			if a.ID == "hello" {
+				return a
+			}
+		}
+		return e
+	}
+	install := func() string {
+		var r struct{ Error string }
+		p.call("POST", "/api/store/hello/install", nil, &r)
+		return r.Error
+	}
+	if e := entry(); e.ID != "" || !strings.Contains(install(), "not in the store") {
+		t.Errorf("before there is one: %+v", e)
+	}
+	write("app.json", `{"name": "Hello", "kind": "service", "cmd": "cat $APP_DIR/words; sleep 60"`)
+	if e := entry(); !strings.Contains(e.Problem, "isn't complete") || e.Folder != folder || !strings.Contains(install(), "isn't complete") {
+		t.Errorf("with a mistake: %+v", e)
+	}
+
+	write("app.json", `{"name": "Hello", "version": "1", "kind": "service", "cmd": "cat $APP_DIR/words; sleep 60"}`)
+	write("install.sh", "say Hi\necho first words >words")
+	if e := entry(); e.Problem != "" || e.Name != "Hello" {
+		t.Errorf("repaired: %+v", e)
+	}
+	if err := install(); err != "" {
+		t.Fatal(err)
+	}
+	p.status("hello", "created")
+	p.call("POST", "/api/apps/hello/action", map[string]string{"action": "start"}, nil)
+	p.wait("its output", func() bool { return p.app("hello").Line == "first words" })
+	// What someone chooses for themselves stays when there is a new version.
+	p.call("PATCH", "/api/apps/hello", map[string]string{"name": "My hello"}, nil)
+
+	write("install.sh", "echo second words >words")
+	write("app.json", `{"name": "Hello again", "version": "2", "kind": "service", "cmd": "sed s/second/new/ $APP_DIR/words; sleep 60"}`)
+	p.wait("an update", func() bool { return p.app("hello").Update })
+	if err := install(); err != "" {
+		t.Fatal(err)
+	}
+	p.status("hello", "created")
+	if a := p.app("hello"); a.Name != "My hello" || !strings.HasPrefix(a.Cmd, "sed ") || a.Update {
+		t.Errorf("updated: %+v", a)
+	}
+	p.call("POST", "/api/apps/hello/action", map[string]string{"action": "start"}, nil)
+	p.wait("its new output", func() bool { return p.app("hello").Line == "new words" })
+
+	p.call("DELETE", "/api/apps/hello", nil, nil)
+	if _, err := os.Stat(config.AppDir("hello")); err == nil || entry().Problem != "" || entry().ID == "" {
+		t.Errorf("removing it should delete what was installed, and only that")
+	}
+}
+
 func TestAuthAndValidation(t *testing.T) {
 	p := start(t)
 	for _, path := range []string{"/api/status", "/api/settings", "/api/store", "/api/events", "/api/term?window=@1", "/api/status?token=" + p.s.token} {
@@ -508,7 +707,7 @@ func TestAuthAndValidation(t *testing.T) {
 	}
 	for _, bad := range []map[string]any{
 		{"name": "", "cmd": "x"}, {"name": "x"}, {"name": "x", "cmd": "x", "autorestart": "maybe"}, {"name": "x", "cmd": "x", "kind": "web"},
-		{"name": "x", "cmd": "x", "web": "nope"}, {"name": "x", "cmd": "x", "schedule": "often"}, {"name": "x", "cmd": "x", "color": "red;"},
+		{"name": "x", "cmd": "x", "web": "nope"}, {"name": "x", "cmd": "x", "schedule": "often"}, {"name": "x", "cmd": "x", "schedule": "TZ=UTC"}, {"name": "x", "cmd": "x", "color": "red;"},
 		{"name": "x", "cmd": "x", "env": map[string]string{"A B": "1"}},
 	} {
 		if c := p.call("POST", "/api/apps", bad, nil); c != 400 {
@@ -537,6 +736,43 @@ func TestHomeOrder(t *testing.T) {
 	p.call("GET", "/api/settings", nil, &st)
 	if got := strings.Join(st.Home, " "); got != "zebra mango apple" {
 		t.Errorf("order: %s", got)
+	}
+}
+
+// A schedule means the time where it was written, wherever the server is.
+func TestScheduleZone(t *testing.T) {
+	p := start(t)
+	for zone, want := range map[string]string{"Asia/Tokyo": "18:00", "America/Phoenix": "10:00"} {
+		var app state.App
+		id := strings.ToLower(filepath.Base(zone))
+		p.call("POST", "/api/apps", map[string]any{"name": id, "cmd": "true", "start": false, "schedule": "0 3 * * *", "zone": zone}, &app)
+		if got := p.app(id).NextRun; app.Zone != zone || got == nil || got.UTC().Format("15:04") != want {
+			t.Errorf("3:00 in %s is %v, not %s in UTC (saved as %q)", zone, got, want, app.Zone)
+		}
+		// Changing something else leaves it alone, clearing it doesn't.
+		if p.call("PATCH", "/api/apps/"+id, map[string]string{"color": "#112233"}, &app); app.Zone != zone {
+			t.Errorf("zone is now %q", app.Zone)
+		}
+		app = state.App{}
+		if p.call("PATCH", "/api/apps/"+id, map[string]string{"schedule": ""}, &app); app.Zone != "" {
+			t.Errorf("no schedule, but still in %q", app.Zone)
+		}
+	}
+	var app state.App
+	p.call("POST", "/api/apps", map[string]any{"name": "odd", "cmd": "true", "start": false, "schedule": "0 3 * * *", "zone": "Etc/Unknown"}, &app)
+	if app.Zone != "" || p.app("odd").NextRun == nil {
+		t.Errorf("a browser that doesn't know its zone: %+v", app)
+	}
+}
+
+func TestName(t *testing.T) {
+	p := start(t)
+	var st state.Settings
+	if p.call("PATCH", "/api/settings", map[string]string{"name": " My  old\nphone "}, &st); hostName(st) != "My old phone" {
+		t.Errorf("called %q", hostName(st))
+	}
+	if p.call("PATCH", "/api/settings", map[string]string{"name": ""}, &st); hostName(st) == "" || hostName(st) == "localhost" {
+		t.Errorf("without a name it's called %q", hostName(st))
 	}
 }
 

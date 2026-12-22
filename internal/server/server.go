@@ -106,6 +106,7 @@ func (s *Server) routes() http.Handler {
 		"GET /api/store":               s.handleStore,
 		"POST /api/store/{id}/install": s.handleInstall,
 		"POST /api/windows":            s.handleNewWindow,
+		"GET /api/windows/{id}":        s.handleGetWindow,
 		"DELETE /api/windows/{id}":     s.handleKillWindow,
 		"POST /api/windows/{id}/adopt": s.handleAdopt,
 		"GET /api/settings":            s.handleGetSettings,

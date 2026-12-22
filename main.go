@@ -13,6 +13,7 @@ import (
 
 	"phoned/internal/runner"
 	"phoned/internal/server"
+	"phoned/internal/tmuxctl"
 )
 
 //go:embed web
@@ -41,15 +42,7 @@ func main() {
 			os.Exit(1)
 		}
 	case "run":
-		fs := flag.NewFlagSet("run", flag.ExitOnError)
-		id := fs.String("id", "", "app id (from apps.json)")
-		dir := fs.String("dir", "", "phoned state directory (overrides PHONED_DIR)")
-		install := fs.Bool("install", false, "run the app's store installer instead of the app")
-		fs.Parse(os.Args[2:])
-		if *dir != "" {
-			os.Setenv("PHONED_DIR", *dir)
-		}
-		os.Exit(runner.Main(*id, *install))
+		os.Exit(runner.Main(os.Args[2:]))
 	case "version", "--version", "-v":
 		fmt.Println("phoned " + version)
 	default:
@@ -62,6 +55,9 @@ func serve(listen, ports string) error {
 	var lo, hi int
 	if n, _ := fmt.Sscanf(ports, "%d-%d", &lo, &hi); n != 2 || lo < 1 || hi > 65535 || lo > hi {
 		return fmt.Errorf("--app-ports must look like %s", defaultPorts)
+	}
+	if err := tmuxctl.Check(); err != nil {
+		return err
 	}
 	web, err := fs.Sub(webEmbed, "web")
 	if err != nil {

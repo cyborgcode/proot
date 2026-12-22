@@ -12,6 +12,14 @@ set -eu
 say() { printf '\033[1;36m[phoned]\033[0m %s\n' "$*"; }
 die() { printf '\033[1;31m[phoned]\033[0m %s\n' "$*" >&2; exit 1; }
 
+# have COMMAND: inside proot-distro PATH ends with Termux's own programs,
+# which don't count, because they aren't made for this system.
+have() {
+	case "$(command -v "$1")" in
+	"" | */com.termux/*) return 1 ;;
+	esac
+}
+
 # Everything happens in main, which is called on the last line, so a
 # download that stops halfway does nothing.
 main() {
@@ -74,7 +82,7 @@ apps. Set one up with these commands, one at a time:
 
 and then, inside it:
 
-    apt update && apt install -y curl
+    apt update && apt install -y curl ca-certificates
     curl -fsSL $site/install.sh | sh
 TEXT
 	exit 0
@@ -93,8 +101,10 @@ get() {
 
 # The last resort, for unusual processors and forks without binaries.
 build() {
-	command -v go >/dev/null 2>&1 ||
-		die "There's no ready-made phoned to download for $(uname -m). Install Go from https://go.dev/dl and run this again to build it."
+	if ! have go; then
+		[ -z "$name" ] || die "phoned couldn't be downloaded. Check your connection and run this again."
+		die "There's no ready-made phoned for this processor ($(uname -m)). Install Go from https://go.dev/dl and run this again to build it."
+	fi
 	say "Building from source"
 	mkdir "$tmp/src"
 	curl -fsSL --connect-timeout 20 "https://github.com/$repo/archive/HEAD.tar.gz" | tar -xzf - -C "$tmp/src" --strip-components=1
@@ -102,7 +112,7 @@ build() {
 }
 
 need_tmux() {
-	command -v tmux >/dev/null 2>&1 && return
+	! have tmux || return 0
 	if [ "$(id -u)" != 0 ] || ! command -v apt-get >/dev/null 2>&1; then
 		say "phoned needs tmux, which isn't installed yet. For example:  sudo apt install tmux"
 		return

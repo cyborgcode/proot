@@ -6,18 +6,20 @@ package supervisor
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
-
-	"github.com/robfig/cron/v3"
 
 	"phoned/internal/catalog"
 	"phoned/internal/config"
 	"phoned/internal/procstat"
+	"phoned/internal/sched"
 	"phoned/internal/state"
 	"phoned/internal/tmuxctl"
 )
@@ -63,6 +65,11 @@ type Supervisor struct {
 	exe     string // path to the phoned binary, for wrapper invocations
 	sampler *procstat.Sampler
 	locks   sync.Map // app id -> *sync.Mutex
+
+	// Columns is how wide terminals are on the screen that connected last,
+	// if known. New windows start out that wide: when a window gets narrower
+	// later, its long lines wrap and tmux moves the first ones out of sight.
+	Columns atomic.Int32
 }
 
 func New() (*Supervisor, error) {
@@ -102,7 +109,7 @@ func view(app state.App, live state.Live) AppView {
 		Web: app.Web, Path: app.Path, Catalog: app.Catalog,
 		Status: live.Status, HasWindow: live.Wrapper,
 	}
-	if e, ok := catalog.Get(app.Catalog); ok && live.Status != state.StatusInstalling {
+	if e, ok := catalog.Get(app.Catalog); ok && e.Problem == "" && live.Status != state.StatusInstalling {
 		have := app.InstalledVersion()
 		v.Update = have != "" && have != e.Version
 	}
@@ -113,8 +120,8 @@ func view(app state.App, live state.Live) AppView {
 		v.HasLog = err == nil
 	}
 	if app.Schedule != "" {
-		if sched, err := cronParser.Parse(app.Schedule); err == nil {
-			next := sched.Next(time.Now())
+		if s, err := sched.Parse(app); err == nil {
+			next := s.Next(time.Now())
 			v.NextRun = &next
 		}
 	}
@@ -154,16 +161,6 @@ func (s *Supervisor) Stats() map[string]Stats {
 		}
 	}
 	return out
-}
-
-// cronParser accepts standard 5-field cron expressions.
-var cronParser = cron.NewParser(
-	cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
-
-// ValidateSchedule reports whether expr is an acceptable app schedule.
-func ValidateSchedule(expr string) error {
-	_, err := cronParser.Parse(expr)
-	return err
 }
 
 // Get returns an app and its state.
@@ -245,8 +242,11 @@ func (s *Supervisor) awaitRun(was state.Live) bool {
 // its install script. It returns the app's id.
 func (s *Supervisor) Install(catalogID string) (string, error) {
 	entry, ok := catalog.Get(catalogID)
-	if !ok {
+	switch {
+	case !ok:
 		return "", fmt.Errorf("%q is not in the store", catalogID)
+	case entry.Problem != "":
+		return "", errors.New(entry.Problem)
 	}
 	defer s.lock("store/" + entry.ID)()
 	apps, err := s.Store.Load()
@@ -287,7 +287,49 @@ func (s *Supervisor) Install(catalogID string) (string, error) {
 		live.Run.Procs().Terminate(8 * time.Second)
 	}
 	state.SetStopped(id, false)
+	if err := s.follow(id, entry); err != nil {
+		return "", err
+	}
 	return id, s.launch(app, live, "--install")
+}
+
+// follow gives an app the definition the store has now, because a new
+// version may need to be started differently. What the user changed stays:
+// that is whatever differs from the store's last definition, kept in a file.
+func (s *Supervisor) follow(id string, entry catalog.Entry) error {
+	now := entry.App(id)
+	var last state.App
+	b, err := os.ReadFile(config.StoreCopy(id))
+	known := err == nil && json.Unmarshal(b, &last) == nil
+	_, err = s.Store.Update(id, func(a *state.App) error {
+		if !known { // installed by an early 0.5: at least it has to run
+			last = now
+			last.Kind, last.Cmd, last.Web, last.Path = a.Kind, a.Cmd, a.Web, a.Path
+		}
+		for _, f := range []struct {
+			is        *string
+			last, now string
+		}{
+			{&a.Name, last.Name, now.Name}, {&a.Icon, last.Icon, now.Icon}, {&a.Color, last.Color, now.Color},
+			{&a.Kind, last.Kind, now.Kind}, {&a.Cmd, last.Cmd, now.Cmd}, {&a.Web, last.Web, now.Web},
+			{&a.Path, last.Path, now.Path}, {&a.Autorestart, last.Autorestart, now.Autorestart},
+		} {
+			if *f.is == f.last {
+				*f.is = f.now
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if b, err = json.Marshal(now); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(config.AppDir(id), 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(config.StoreCopy(id), b, 0o600)
 }
 
 func newSecret() (string, error) {
@@ -309,6 +351,9 @@ func (s *Supervisor) launch(app state.App, live state.Live, flags ...string) err
 	// inherits env from the tmux server, which may have been started by a
 	// user shell with a different (or no) PHONED_DIR.
 	cmd := append([]string{s.exe, "run", "--id", app.ID, "--dir", config.Dir()}, flags...)
+	if n := s.Columns.Load(); n > 0 {
+		cmd = append(cmd, "--cols", strconv.Itoa(int(n)))
+	}
 	last, _ := state.ReadRunState(app.ID)
 	if _, err := tmuxctl.NewWindow(config.SessionName, app.ID, config.Home(), cmd); err != nil {
 		return err

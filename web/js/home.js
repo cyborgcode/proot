@@ -257,18 +257,19 @@ const Home = {
   /* Things that need a person, one card each. */
   notices() {
     const gone = (this.dismissed ||= new Set()), key = (a) => a.id + a.status + a.started_at;
+    const some = (l) => (l.length > 3 ? `${l[0]}, ${l[1]} and ${l.length - 2} more` : l.join(", "));
     const list = [], killed = S.apps.filter((a) => a.status === "killed" && !gone.has(key(a)));
     if (killed.length) {
       list.push({ id: "killed", kind: "warn", apps: killed,
         text: killed.length === 1 ? `${killed[0].name} was closed` : `${killed.length} apps were closed`,
-        more: killed.length === 1 ? `By ${S.host.android ? "Android" : "the system"} or a restart` : killed.map((a) => a.name).join(", "),
+        more: killed.length === 1 ? `By ${S.host.android ? "Android" : "the system"} or a restart` : some(killed.map((a) => a.name)),
         yes: "Start again", go: () => attempt(() => api("POST", "/api/restart-killed")) });
     }
     for (const a of S.apps.filter((a) => ["crashloop", "install-failed"].includes(a.status) && !gone.has(key(a))).slice(0, 2)) {
       list.push({ id: a.id, kind: "bad", apps: [a], text: a.status === "crashloop" ? `${a.name} keeps crashing` : `${a.name} couldn't be installed`, more: "", yes: "What happened?", go: () => whyItFailed(a) });
     }
     keyed($("#notes"), list, (n) => n.id + n.text + n.more, (n) => h("div.note." + n.kind,
-      tile(n.apps[0]), h("div", h("b", n.text), n.more && h("small", n.more)),
+      n.apps.length === 1 && tile(n.apps[0]), h("div", h("b", n.text), n.more && h("small", n.more)),
       h("button", { onclick: n.go }, n.yes),
       h("button.round", { "aria-label": "Dismiss", onclick: () => { n.apps.forEach((a) => gone.add(key(a))); this.notices(); } }, icon("close"))));
   },

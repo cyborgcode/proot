@@ -6,7 +6,10 @@
 package sched
 
 import (
+	"errors"
+	"strings"
 	"time"
+	_ "time/tzdata" // a bare Debian doesn't know any time zones
 
 	"github.com/robfig/cron/v3"
 
@@ -15,6 +18,18 @@ import (
 
 var parser = cron.NewParser(
 	cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
+
+// Parse reads app's schedule: five cron fields, in the app's time zone.
+func Parse(app state.App) (cron.Schedule, error) {
+	f := strings.Fields(app.Schedule)
+	if len(f) < 5 { // also keeps the parser from tripping over a lone "TZ=UTC"
+		return nil, errors.New("it needs five parts, like 0 3 * * * for every day at 3:00")
+	}
+	if app.Zone != "" && !strings.Contains(f[0], "=") {
+		f = append([]string{"CRON_TZ=" + app.Zone}, f...)
+	}
+	return parser.Parse(strings.Join(f, " "))
+}
 
 type Starter interface {
 	Start(id string) error
@@ -53,7 +68,7 @@ func (s *Scheduler) FireDue(minute time.Time) {
 		if app.Schedule == "" {
 			continue
 		}
-		sched, err := parser.Parse(app.Schedule)
+		sched, err := Parse(app)
 		if err != nil {
 			continue
 		}

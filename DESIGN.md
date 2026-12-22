@@ -1,229 +1,243 @@
-# phoned — Design Document
+# How phoned works
 
-> *phoned* — your phone, daemonized. Third and final name: developed as `muxboard`,
-> briefly `proot`. See [Naming](#naming).
+This is for people who want to change phoned, or want to know what they're trusting. The [README](README.md) is about
+using it, and [this guide](docs/store-apps.md) is about making apps for the store.
 
-**One-liner:** pm2's dashboard with tmux's interactivity — a web control panel for
-everything running on your phone server (or any Linux box), installable in one command,
-usable from any browser.
+## What it's for
 
-## The problem
+One person's own server, which is an old Android phone or any Linux computer, used from a browser on any device. It
+should feel like a phone: you tap an icon and the app opens.
 
-People run bots, scrapers, scripts, and servers inside tmux on Android phones
-(Termux + proot-distro) and cheap VPSes. Today they have two bad options:
+It isn't meant for several users, it isn't a container platform, and it doesn't replace tmux. There is no account and no
+cloud service. Besides the one program, the server only needs tmux.
 
-- **tmux alone** — fully interactive, but no supervision. Nothing tells you what
-  crashed, when, or why. A crashed window just disappears, taking its last error
-  output with it. Navigating tmux from a phone keyboard (`Ctrl-b` chords) is miserable.
-- **Supervisors (pm2, supervisord, systemd)** — great supervision, but processes run
-  detached. You can't type into a REPL, answer a prompt, or drive a menu-based script.
-  And none of them exist or work well inside a proot userland with no root and no systemd.
+A few rules decided most of what follows:
 
-Nothing marries the two. That's the gap.
+1. **Apps don't depend on phoned.** Stopping, updating or crashing `phoned serve` never touches them.
+2. **Don't guess.** What the screen says about an app was written down when it happened, not worked out afterwards.
+3. **Don't start processes to find things out.** That is slow under proot, where every system call takes a detour.
+   Reading a file is fast.
+4. **Do nothing while nobody is looking.** It's a phone, with a battery.
+5. **It has to work without root, systemd and Docker,** because Debian on a phone has none of them.
 
-## Target user & scope
-
-- **One user, one box.** No accounts, no multi-tenancy, no RBAC. Ever, for v1.
-- **Primary target:** proot-distro (Debian/Ubuntu) inside Termux on Android.
-- **Secondary target (free by design):** any normal Linux box. proot *is* a normal
-  userland, so the same binary runs anywhere. Positioning: *"tmux dashboard for any
-  Linux box, designed to survive on a phone."* The Termux community is the beachhead,
-  not the ceiling.
-- **Open source.** Install experience is the product: every dependency we don't have
-  is a GitHub issue we never get.
-
-## Architecture
+## The parts
 
 ```
-Phone/PC browser (PWA: dashboard + xterm.js)
-        │  HTTPS + WebSocket (bearer token)
-Tailscale / cloudflared / SSH tunnel     ← "access from anywhere", not our code
-        │
-phoned agent (single Go binary, runs inside proot)
-        │  tmux control mode (-C), pipe-pane, send-keys, capture-pane
-tmux server ── one window per app ── wrapper ── user's program
+browser ──── HTTP, WebSocket ──── phoned serve ──── apps.json, config.json
+   │                                │     │
+   │                                │     └─ state/<id>.json   (reads)
+   └──── one port per web app ──────┘                 ▲
+                                                      │ (writes)
+                       tmux window ─── phoned run ────┘
+                                          │
+                                       your app
 ```
 
-### Core principles
-
-1. **tmux is the engine, never the interface.** The agent orchestrates tmux; the user
-   never needs to know `Ctrl-b` exists. Navigation is browser-side. But everything
-   remains plain tmux underneath: kill the agent and your apps keep running; you can
-   always `tmux attach` over SSH as a fallback.
-2. **The agent runs inside proot, next to tmux.** The Termux layer (wake-lock,
-   Termux:Boot autostart, optional tunnel daemon) is the installer's job, not the
-   agent's.
-3. **Event-driven, not polling.** proot traces every syscall, so CPU cost is real.
-   Subscribe to tmux control mode events; don't run `list-panes` in a loop.
-4. **Single static binary, web UI embedded** (Go `embed`). No npm at install time,
-   no reverse proxy, no database. Cross-compiled for arm64 + amd64.
-5. **Stay useful for panes we didn't create.** Unmanaged tmux windows appear on the
-   dashboard too (dimmer section), attachable, with an "adopt" button.
-
-### Language: Go
-
-- Single static binary → `curl | sh` install with zero runtime deps in proot.
-- Cheap goroutine-per-connection WebSocket handling.
-- `embed` for the frontend.
-- (Node was considered — Termux packages it — but Go wins on install friction and
-  idle footprint.)
-
-## Process supervision (the heart of the product)
-
-### The wrapper
-
-Every managed app runs inside a wrapper, not bare:
-
-```
-tmux new-window -n myapp 'phoned run --id myapp -- python bot.py'
-```
-
-`phoned run` (same binary, subcommand):
-
-- On launch: writes `~/.phoned/state/myapp.json` → `{pid, started_at}`.
-- Runs the child, waits, then records `{exit_code, signal, ended_at}`.
-- **Keeps the pane alive after exit**, showing
-  `exited (code 1) — press r to restart` — instead of the pane vanishing along
-  with the last error output. Major UX win over raw tmux.
-- On non-zero exit: snapshots the last ~200 lines of the pane
-  (`tmux capture-pane`) into the state dir as the crash's "last words."
-  ~10 KB per crash, linked from the crash badge.
-
-### App states — certainty, not heuristics
-
-| State | Evidence |
+| Where | What it does |
 |---|---|
-| Running | pane alive, pid alive, no `ended_at` |
-| Exited clean | `exit_code == 0` |
-| Crashed | `exit_code != 0` or terminated by signal |
-| **Killed by Android** | on agent startup: state file has live-looking pid that no longer exists and no `ended_at` |
+| `main.go` | `phoned serve`, `phoned version`, and `phoned run`, which only tmux calls |
+| `internal/server` | The API, live updates (`hub.go`), terminals (`term.go`) and the page's own files (`assets.go`) |
+| `internal/supervisor` | What the buttons do: start, stop, install, remove |
+| `internal/runner` | `phoned run`, the watcher around each app |
+| `internal/state` | The files in `~/.phoned`, and what an app's status is |
+| `internal/procstat` | Processes: is it still the same one, what belongs to it, what does it use |
+| `internal/tmuxctl`, `internal/view` | tmux commands, and showing a tmux window in a browser |
+| `internal/gateway` | The pages of web apps |
+| `internal/catalog` | The store: its apps and their install scripts |
+| `internal/sched`, `internal/notify` | Schedules, and messages through ntfy |
+| `web/` | The page: `core.js` (connection, menus), `shell.js` (windows), `home.js`, `apps.js`, `terminal.js` |
 
-The fourth state is the signature feature. After a Doze massacre the dashboard shows:
-*"Android killed 4 apps at ~03:12. Restart all?"* — with an opt-in
-"auto-resurrect on boot" toggle. No other tool reports this state.
+## Apps
 
-### Restart policy
+### The watcher
 
-Per app: `off` / `on-crash` / `always`.
+Each app has a tmux window. In it runs `phoned run --id <id>`, which starts the app, waits for it, and writes down how it
+ended. When an app fails, the window stays open with the error on the screen.
 
-- Exponential backoff: 1s → 2s → 4s → … → 60s cap.
-- Circuit breaker: crashed 5× within 2 minutes → give up, badge red.
-  (Without this, a busted script in a restart loop cooks the phone battery —
-  on this hardware that's a real bug, not a nitpick.)
+Two programs work on the same folder without getting in each other's way, because each file has one writer. Only
+`phoned serve` writes `apps.json`, and only the watcher writes `state/<id>.json`.
 
-## Web UI
+To ask a watcher for something, `phoned serve` first leaves a flag (`state/<id>.stopped` or `<id>.restart`) and then
+sends it a signal. The watcher looks for flags once more before every wait, so a request can't fall in between. When
+buttons are pressed on two devices at once, the last one wins.
 
-Phone-first PWA; desktop is the same layout with room to breathe.
+### What belongs to an app
 
-### Dashboard
+A command is usually a shell that starts something else, which may start more. So an app is a **process group and all of
+its descendants**, even those that moved to a group of their own. Stop sends all of them a SIGTERM, and after 5 seconds
+a SIGKILL. CPU and memory are added up over all of them too.
 
-- Vertical stack of **app cards**. Per card, by priority: status dot + name,
-  live-updating one-line "last output" (often removes the need to open the terminal
-  at all), uptime, restart count. Long-press/swipe → Restart / Stop / Pin.
-- Second, dimmer section for **unmanaged tmux windows** with an "adopt" action
-  (wraps them into managed apps on their next restart).
-- Data is timestamped; when the WebSocket drops, cards grey out and a
-  "reconnecting…" pill appears. A stale dashboard that *looks* live is the worst
-  failure mode — phone browsers suspend tabs constantly.
+A process is remembered by its number *and* its start time. Numbers get used again, especially after a restart, and
+phoned must never stop a stranger.
 
-### Terminal view
+### Status
 
-- xterm.js full-bleed. Output via `tmux pipe-pane`, input via `tmux send-keys` —
-  full interactivity with no bespoke PTY layer.
-- Fixed key bar above the Android keyboard: `Esc / Tab / Ctrl / Shift / ↑ ↓ ← → / Ctrl-C`,
-  plus a `⋮` menu. Ctrl and Shift are sticky modifiers: arm one, then the next
-  typed character or arrow gets the modifier (Shift+arrows → tmux `S-Up` etc.).
-- **No tmux prefix keys in the UI, ever.**
+| Status | How phoned knows |
+|---|---|
+| running | The process on record exists and has the right start time |
+| exited, crashed | The watcher recorded an exit code or a signal |
+| crashloop | It crashed 5 times in 2 minutes, so the watcher gave up |
+| stopped | Somebody pressed Stop or Ctrl-C |
+| killed | The record says running, but the app and its watcher are both gone, or its window was closed. Usually that was Android, or a restart |
+| installing, install-failed, not-installed | The same for the store's install script |
+| created | Never started |
 
-### PWA
+"Killed" is the one that matters most on a phone. It's what the *Start again* card on the home screen collects.
 
-Installable (home-screen icon), dark theme by default, WebSocket auto-reconnect.
+### Starting again
+
+`autorestart` is `off`, `on-crash` or `always`. The watcher waits 1 second, then 2, 4 and so on, up to a minute. An app
+that ran for a minute starts over at 1 second. After 5 crashes in 2 minutes it stops trying.
+
+The watcher does all this by itself, so it also works while `phoned serve` is down. The last 200 lines of a crashed app
+are kept in `state/<id>.crash`.
+
+### Schedules
+
+A schedule is a cron expression with the time zone of the browser it was written in. Debian on a phone is always on UTC,
+so "every day at 3:00" would otherwise mean something else. phoned carries its own list of time zones, because a fresh
+Debian has none.
+
+## Terminals
+
+For every open terminal, `phoned serve` starts `tmux attach` in a real pseudo-terminal, on a temporary session that shows
+just one window. A key goes from the browser through an open WebSocket straight into it, and whatever tmux draws comes back
+the same way. No process is started per key press.
+
+- Closing a terminal in the browser doesn't touch the program in it.
+- When two devices look at the same window, it takes the size of the one that was used last.
+- A new window starts out as wide as the screen that connected last. If it got narrower later, long lines would wrap, and
+  tmux would move the first ones out of sight.
+- Older output, up to 3000 lines, is only fetched when someone scrolls up.
+- If a program uses the mouse, swiping turns its wheel. Otherwise it scrolls through the older output.
+
+## Web apps
+
+Web apps listen on a Unix socket or on 127.0.0.1, and phoned passes their pages on. Each one gets **a port of its own**,
+from 8700 up:
+
+- Most web apps break when they're moved to a path like `/apps/notes/`.
+- To a browser, another port is another website. So an app's page can't read phoned's token or control phoned.
+
+To open one, the page asks the API for a ticket, which works once and for one minute. The app's port trades it for a
+cookie that is valid for that app only. phoned removes its own cookies before passing a request on.
+
+Apps are told that they're visited locally (`Host: localhost`, and `Origin` and `Referer` to match), since many refuse
+anything else.
+
+On a phone every app can connect to 127.0.0.1. That's why the store's apps use a Unix socket in a private folder, or a
+random password that phoned enters by itself.
+
+## The store
+
+An app in the store is a folder in [`internal/catalog/apps`](internal/catalog/apps) with an `app.json` and an
+`install.sh`. They're built into the program, so what you install is what was tested with that version. Folders in
+`~/.phoned/store` are read each time the store opens and come on top.
+
+- Install scripts run in the app's window, under the same watcher. You can follow them, answer their questions, and see
+  why one failed.
+- They start with [`prelude.sh`](internal/catalog/prelude.sh), which has the shared commands. Every download has a fixed
+  version and a checksum.
+- Files go to `apps/<id>`, which is deleted with the app. Shared Node.js versions go to `runtime/`. What people make
+  stays in their home folder.
+- An update takes over the store's new command and description, except for what you changed yourself. To tell the two
+  apart, phoned keeps the definition it last installed in `apps/<id>/.store.json`.
+
+## Live updates
+
+Each open page has one WebSocket. A single watcher serves all of them: every 250 ms it looks at the timestamps of two
+folders, and it reads files only if those changed. Every 2 seconds it checks for processes that disappeared without a
+trace. It sends only what's different, and it sleeps when nobody is connected.
+
+Things that change all the time, like CPU and memory, are only measured while someone has a screen open that shows them.
+
+A connection can look fine long after the network under it is gone, which happens a lot on phones. So the page checks it
+every 15 seconds and each time you come back to it. If there's no answer within 6 seconds, it connects again.
+
+## The page
+
+Plain JavaScript and CSS, without a framework and without a build step, built into the program.
+
+- **Fast to open.** It shows what it knew last time and corrects that when the server answers. Files are cached for good
+  under a name with their checksum, so a second visit is one small request.
+- **Windows stay alive.** Switching away from an app hides its window. The six most recently used stay open.
+- **Every window has an address,** so Back, reloading and bookmarks work.
+- **The phone's keyboard** covers a page instead of shrinking it. Everything is inside one box that follows the visible
+  part of the screen, so the terminal's extra keys sit right above the keyboard.
+
+The [demo](https://cyborgcode.github.io/proot/) is this same page with [`demo-mock.js`](web/demo-mock.js), a pretend
+server that runs in the browser.
+
+## How fast it is
+
+Measured on a PC, first directly and then with Termux's own proot around everything. A phone's processor is slower, but
+the work is the same.
+
+| | Directly | With proot |
+|---|---|---|
+| Key press until it shows up | 1.2 ms | 1.3 ms |
+| Terminal appears | 20 ms | 56 ms |
+| Start an app | 14 ms | 17 ms |
+| Restart an app | 1.9 ms | 3.0 ms |
+| A crash is on the home screen after | 219 ms | 185 ms |
+| Messages while nothing happens | none | none |
+| Memory used by `phoned serve` | 17 MB | 17 MB |
+
+On a slow mobile connection the first visit takes about a second and 134 KB. The next one takes 0.2 seconds and 1 KB.
 
 ## Security
 
-This is remote code execution by design. Non-negotiable floor:
+phoned includes a terminal, so whoever gets in controls the machine.
 
-- Bearer token generated on first run; the QR code shown in the terminal encodes
-  `https://host:port/#token` — scan with the phone, you're in.
-- Constant-time token comparison; WebSocket authenticates on connect, not just page load.
-- **Binds to `127.0.0.1` by default.** `--listen 0.0.0.0` is an explicit opt-in.
-- Remote access is delegated to Tailscale (`tailscaled --tun=userspace-networking`
-  works rootless in Termux), cloudflared, or an SSH tunnel — documented, not reimplemented.
+- It listens on 127.0.0.1 unless told otherwise.
+- Everything except the empty page needs the token, WebSockets included. It's random, and it isn't a cookie, so other
+  websites can't use it behind your back. In the link it comes after the `#`, a part that browsers don't send anywhere,
+  and the page removes it from the address bar.
+- The token, the list of apps, their sockets and what's installed can only be read by you.
+- phoned speaks plain http and leaves encryption to Tailscale, WireGuard or SSH. It shouldn't be on the open internet,
+  with or without https.
+- Apps run as you and aren't isolated from each other. The store's downloads are checked, but an app can do whatever you
+  can.
 
-## Data model
+## Android
 
-Deliberately tiny. No SQLite.
+Things that surprised us, all of them with [proot-distro](https://github.com/termux/proot-distro) 5:
 
-- `~/.phoned/apps.json` — `[{id, name, cmd, cwd, env, autorestart, pinned}]`.
-  Editable over SSH when the UI is broken; backup = copy one file.
-- `~/.phoned/state/<id>.json` — runtime state, written by the wrapper.
-  The state dir is the API's source of truth, so wrapper and agent stay decoupled:
-  agent dies, wrappers keep recording faithfully.
+- Closing the login session ends everything in it, tmux included. `login --detach` avoids that.
+- Android 12 and newer end programs without a message once there are more than 32 in the background. See the
+  [README](README.md#keep-it-running-on-android).
+- Termux's own programs are at the end of `PATH` in Debian. That's handy for apps, which can call `termux-battery-status`
+  and the like. But Termux's tmux or Node.js don't count as installed: phoned, its installer and the store's install
+  scripts ignore them.
+- The host name is always `localhost`, there's no time zone, and the Debian image is so small that even `curl` and the
+  certificates are missing.
+- `/proc/stat`, `/proc/uptime` and `/proc/loadavg` contain made-up numbers, because Android hides the real ones. phoned
+  uses none of them.
+- Under proot, a process mustn't start another one while it's being closed, or it hangs. The watcher only writes files at
+  that point.
 
-## Install experience
+## Tests
 
-1. **One-line installer** — `curl -fsSL … | sh` — detects Termux vs. proot vs.
-   plain Linux and does the right thing for each: drop the binary, ensure tmux,
-   set up the Termux side (wake-lock, battery-exemption prompt, Termux:Boot hook)
-   when applicable, print the URL + QR.
-2. **Zero config to first screen.** `phoned serve` → QR code in the terminal →
-   scan → dashboard. That moment is the README GIF that sells the project.
+`make test` runs real apps in a tmux server of its own: starting, crashing, stopping, installing from a pretend store,
+terminals and web pages. It was run with tmux 3.1c, 3.3a, 3.4, 3.5a and 3.6a.
 
-## v1 scope
+Every store app's `app.json` and script is checked too. Installing them for real takes a network and a few minutes, so do
+that by hand before a new version of an app goes in.
 
-1. `phoned serve` — agent + embedded UI, QR + token on first run.
-2. Read-only dashboard of all tmux windows (managed and not) with live status.
-3. "New app" form (name, command, workdir, autorestart) → managed tmux window.
-4. Terminal view with input and thumb-sized Restart / Stop / Ctrl-C.
-5. Crash badge + last-words capture + auto-restart with backoff and circuit breaker.
-6. "Killed by Android" detection + restart-all banner.
-7. *(shipped in 0.2)* Adopt: turn an unmanaged window into a managed app. The
-   form prefills from `pane_start_command` / `pane_current_path`; takeover
-   (default) kills the old window and relaunches under the wrapper so the two
-   copies never run concurrently, or save-only leaves the window untouched.
+## Publishing
 
-**v2 (shipped in 0.3):** ntfy.sh crash notifications (state-file watcher, no tmux
-calls, rate-limited, high priority for crashloop/killed), CPU/RAM per app (one
-/proc pass covering each app's whole process subtree, CPU% from jiffie deltas
-between dashboard ticks), cron scheduled jobs (5-field expressions, fires only
-when the app isn't running, next-run shown on the card).
+A push that changes more than the documentation runs the tests and then publishes the [site](https://cyborgcode.github.io/proot/) with GitHub Pages: the demo, the
+installer and the programs it downloads. Pushing a tag like `v0.5.0` also attaches them to a release, which the installer
+then prefers.
 
-**Still deferred:** multi-box management, file browser.
+## Not done
 
-Estimated size: ~2,000 lines of Go plus a modest vanilla/lightweight frontend.
+- Starting apps by itself after the machine restarts. For now that's one tap.
+- One home screen for several servers.
+- Changing the token without restarting phoned.
+- Several people with different rights. That would be another product.
 
-## Android-specific landmines (tracked, not ignored)
+## The name
 
-- Doze/battery optimization kills background processes → wake-lock + exemption in
-  installer, "killed by Android" state in product.
-- proot syscall overhead → event-driven agent, no polling loops.
-- Phone keyboards lack Esc/Ctrl → fixed key bar in terminal view.
-- Termux `tmux` and proot-distro `tmux` are different servers — agent must talk to
-  the one inside proot (where it runs). Document that apps live inside proot.
-
-## Naming
-
-Final name: **`phoned`** — your phone, daemonized. Reads as "phone-dee" (the
-Unix daemon convention: sshd, systemd, phoned) and tells the story in one word.
-Availability-checked: the only prior claim is the DECnet `phoned(8)` chat
-daemon from 1980s netkit, long dead; no modern project uses the name. The
-past-tense reading ("she phoned") is accepted as a feature — it's memorable.
-
-History:
-- `muxboard` (development name — best search discoverability for "tmux dashboard")
-- `proot` (brief; matched the repo, but collided with the proot emulator that
-  powers proot-distro — confusing precisely for our primary audience)
-- Rejected: `pockethost` (taken — PocketBase hosting platform), `pocketd`
-  (taken — Pocket Network blockchain node daemon), `handserver` (free but inert),
-  `muxa` (fine brand, weaker story).
-
-## Open questions
-
-- Frontend stack: vanilla + a micro-framework (e.g. Preact/Svelte) vs. plain JS.
-  Constraint: must fit the "no npm at install time" rule via `embed`, which any of
-  these satisfy at build time.
-- ~~Should "adopt" be able to take over a running process (reptyr-style) or only
-  re-wrap on next restart?~~ Resolved: adopt restarts the command under the
-  wrapper (kill-then-start), never re-parents. reptyr-style attach stays out —
-  it's fragile under proot and the ptrace dance isn't worth the edge cases.
-- Token rotation / revocation UX beyond "delete the file and restart."
+A Unix daemon has a `d` at the end, like `sshd`. This one is your phone's. It was called `muxboard` at first and then
+`proot`, which was too easy to confuse with the program Termux uses. The repository still has that name.

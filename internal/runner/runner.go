@@ -14,6 +14,7 @@ package runner
 
 import (
 	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"os/exec"
@@ -59,20 +60,27 @@ type wrapper struct {
 }
 
 // Main is the entry point for `phoned run`. The caller exits with its result.
-func Main(id string, install bool) int {
-	if !state.ValidID(id) {
-		fmt.Fprintf(os.Stderr, "phoned run: invalid app id %q\n", id)
+func Main(args []string) int {
+	fs := flag.NewFlagSet("run", flag.ExitOnError)
+	id := fs.String("id", "", "app id (from apps.json)")
+	dir := fs.String("dir", "", "phoned state directory (overrides PHONED_DIR)")
+	install := fs.Bool("install", false, "run the app's store installer instead of the app")
+	cols := fs.Int("cols", 0, "make the window this wide")
+	fs.Parse(args)
+	if *dir != "" {
+		os.Setenv("PHONED_DIR", *dir)
+	}
+	if !state.ValidID(*id) {
+		fmt.Fprintf(os.Stderr, "phoned run: invalid app id %q\n", *id)
 		return 2
 	}
 	if err := config.EnsureDirs(); err != nil {
 		fmt.Fprintf(os.Stderr, "phoned run: %v\n", err)
 		return 1
 	}
-	w := &wrapper{id: id, store: state.NewStore(), paneID: os.Getenv("TMUX_PANE")}
+	w := &wrapper{id: *id, store: state.NewStore(), paneID: os.Getenv("TMUX_PANE")}
 	if w.paneID != "" {
-		if out, err := exec.Command("tmux", "display-message", "-p", "-t", w.paneID, "#{window_id}").Output(); err == nil {
-			w.windowID = strings.TrimSpace(string(out))
-		}
+		w.windowID = tmuxctl.PaneWindow(w.paneID, *cols)
 	}
 	w.tty, _ = term.GetState(int(os.Stdin.Fd()))
 
@@ -93,7 +101,7 @@ func Main(id string, install bool) int {
 			case syscall.SIGINT:
 				// The app has the terminal while it runs, so this Ctrl-C was
 				// pressed between two runs.
-				if !install {
+				if !*install {
 					w.stop()
 				}
 			case syscall.SIGHUP, syscall.SIGTERM:
@@ -110,7 +118,7 @@ func Main(id string, install bool) int {
 		}
 	}()
 
-	if install {
+	if *install {
 		return w.install()
 	}
 	return w.loop()
@@ -227,6 +235,10 @@ func (w *wrapper) install() int {
 		entry, ok := catalog.Get(app.Catalog)
 		if !ok {
 			fmt.Fprintf(os.Stderr, "phoned run: %q is not in the store\n", app.Catalog)
+			return 1
+		}
+		if entry.Problem != "" { // someone is working on it
+			fmt.Fprintf(os.Stderr, "phoned run: %s\n", entry.Problem)
 			return 1
 		}
 		script, err := w.prepareInstall(app, entry)

@@ -38,7 +38,8 @@ func New(store *state.Store) *Notifier {
 	return n
 }
 
-// Run blocks; call in a goroutine. It is the agent's only always-on loop.
+// Run blocks; call in a goroutine. Besides the scheduler, which looks once
+// a minute, it's all that runs while nobody is connected.
 func (n *Notifier) Run() {
 	// Prime without notifying so an agent restart doesn't re-announce
 	// every app that crashed last week.

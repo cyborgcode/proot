@@ -4,6 +4,14 @@
 set -eu
 cd "$APP_DIR"
 
+# Inside proot-distro PATH ends with Android's and Termux's own programs, which
+# aren't made for this system: Termux's Node.js says that it runs on Android.
+case ":$PATH:" in
+*:/usr/bin:*/com.termux/*)
+	PATH=$(echo "$PATH" | tr : '\n' | grep -v -e /com.termux/ -e '^/system/' | paste -sd: -)
+	;;
+esac
+
 say() { printf '\n\033[1;36m%s\033[0m\n' "$*"; }
 die() { printf '\n\033[1;31m%s\033[0m\n' "$*" >&2; exit 1; }
 

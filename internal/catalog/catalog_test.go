@@ -5,16 +5,17 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 
-	"phoned/internal/gateway"
 	"phoned/internal/state"
 )
 
 // Every app in the store has to be complete: people see all of this.
 func TestEntries(t *testing.T) {
+	t.Setenv("PHONED_DIR", t.TempDir()) // without anyone's own apps
 	ui, err := os.ReadFile("../../web/js/core.js")
 	if err != nil {
 		t.Fatal(err)
@@ -23,14 +24,17 @@ func TestEntries(t *testing.T) {
 		t.Fatal("the store is empty")
 	}
 	for _, e := range All() {
+		if err := e.check(); err != nil {
+			t.Errorf("%s: %v", e.ID, err)
+		}
 		for field, v := range map[string]string{"name": e.Name, "version": e.Version, "category": e.Category, "tagline": e.Tagline,
 			"about": e.About, "size": e.Size, "homepage": e.Homepage, "cmd": e.Cmd, "icon": e.Icon, "color": e.Color} {
 			if v == "" {
 				t.Errorf("%s: no %s", e.ID, field)
 			}
 		}
-		if !state.ValidID(e.ID) || !regexp.MustCompile(`^#[0-9a-f]{6}$`).MatchString(e.Color) || !strings.HasPrefix(e.Homepage, "https://") {
-			t.Errorf("%s: bad id, color or homepage", e.ID)
+		if !strings.HasPrefix(e.Homepage, "https://") {
+			t.Errorf("%s: homepage has to start with https://", e.ID)
 		}
 		if !strings.Contains(string(ui), "\n  "+e.Icon+": '") {
 			t.Errorf("%s: the UI has no icon named %s", e.ID, e.Icon)
@@ -38,9 +42,6 @@ func TestEntries(t *testing.T) {
 		app := e.App(e.ID)
 		if (app.Kind == state.KindWeb) != (app.Web != "") {
 			t.Errorf("%s: kind is %q but web is %q", e.ID, app.Kind, app.Web)
-		}
-		if err := gateway.Check(app); err != nil {
-			t.Errorf("%s: %v", e.ID, err)
 		}
 		cmd := exec.Command("sh", "-n")
 		cmd.Stdin = strings.NewReader(e.Script)
@@ -55,6 +56,70 @@ func TestEntries(t *testing.T) {
 		if n := strings.Count(string(own), "fetch "); n > 0 && len(regexp.MustCompile(`\b[0-9a-f]{64}\b`).FindAll(own, -1)) != 2*n {
 			t.Errorf("%s: downloads need one checksum each for arm64 and amd64", e.ID)
 		}
+	}
+}
+
+// People's own apps say what's wrong with them, and never break the store.
+func TestOwn(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PHONED_DIR", dir)
+	good := `"name": "A", "kind": "service", "cmd": "true"`
+	for name, files := range map[string][3]string{ // app.json, install.sh, what's wrong with it
+		"good":      {"{" + good + "}", "say hi", ""},
+		"bare":      {"{" + good + "}", "", ""}, // nothing to install
+		"memos":     {`{"name": "My Memos", "kind": "service", "cmd": "true"}`, "", ""},
+		"comma":     {"{\n" + good + ",\n}", "", "app.json, line 3: invalid character '}'"},
+		"cut":       {"{" + good, "", "isn't complete"},
+		"empty":     {"", "", "isn't complete"},
+		"number":    {"{" + good + ",\n\"version\": 2}", "", `app.json, line 2: "version" can't be a number`},
+		"typo":      {"{" + good + `, "restart": "always"}`, "", `app.json: unknown field "restart"`},
+		"nothing":   {"{}", "", "needs a name and a command"},
+		"pageless":  {`{"name": "A", "kind": "web", "cmd": "true"}`, "", "needs the port"},
+		"badport":   {`{"name": "A", "kind": "web", "web": "home", "cmd": "true"}`, "", "not a port"},
+		"Big Name":  {"{" + good + "}", "", "small letters"},
+		".git":      {"{" + good + "}", "", "-"},
+		"no-app":    {"", "echo", "-"}, // see below
+		"notes.txt": {},
+	} {
+		if name == "notes.txt" {
+			os.WriteFile(filepath.Join(dir, "store", name), nil, 0o644)
+			continue
+		}
+		os.MkdirAll(filepath.Join(dir, "store", name), 0o755)
+		if name != "no-app" {
+			os.WriteFile(filepath.Join(dir, "store", name, "app.json"), []byte(files[0]), 0o644)
+		}
+		if files[1] != "" {
+			os.WriteFile(filepath.Join(dir, "store", name, "install.sh"), []byte(files[1]), 0o644)
+		}
+		i := index(All(), name)
+		switch {
+		case files[2] == "-":
+			if i >= 0 {
+				t.Errorf("%s shouldn't be listed", name)
+			}
+			continue
+		case i < 0:
+			t.Errorf("%s isn't listed", name)
+			continue
+		}
+		e := All()[i]
+		if e.Folder == "" || (e.Problem == "") != (files[2] == "") || !strings.Contains(e.Problem, files[2]) {
+			t.Errorf("%s: problem is %q, not %q (folder %q)", name, e.Problem, files[2], e.Folder)
+		}
+		if got, ok := Get(name); ok != state.ValidID(name) || ok && got.Problem != e.Problem {
+			t.Errorf("%s: Get finds something else: %+v", name, got)
+		}
+	}
+	memos := slices.DeleteFunc(All(), func(e Entry) bool { return e.ID != "memos" })
+	if e, _ := Get("memos"); e.Name != "My Memos" || len(memos) != 1 || memos[0].Name != "My Memos" {
+		t.Errorf("one's own Memos should take the place of the built-in one: %+v", memos)
+	}
+	if e, ok := Get("files"); !ok || e.Folder != "" {
+		t.Errorf("built-in apps are still there: %+v", e)
+	}
+	if e, ok := Get("../store/good"); ok {
+		t.Errorf("an id is not a path: %+v", e)
 	}
 }
 
@@ -101,5 +166,33 @@ func TestSharedNode(t *testing.T) {
 	}
 	if left, _ := filepath.Glob(dir + "/*.part*"); len(left) > 0 {
 		t.Errorf("left behind: %v", left)
+	}
+}
+
+// TestPath: inside proot-distro PATH ends with programs made for Android.
+func TestPath(t *testing.T) {
+	dir := t.TempDir()
+	termux := filepath.Join(dir, "com.termux/files/usr/bin")
+	os.MkdirAll(termux, 0o755)
+	os.WriteFile(filepath.Join(termux, "node"), []byte("#!/bin/sh\necho 99.0.0\n"), 0o755)
+	os.WriteFile(filepath.Join(termux, "only-in-termux"), []byte("#!/bin/sh\n"), 0o755)
+	prelude, err := files.ReadFile("prelude.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(path string) string {
+		cmd := exec.Command("/bin/sh", "-c", string(prelude)+"\ncommand -v only-in-termux || :\necho \"PATH=$PATH\"")
+		cmd.Env = []string{"PATH=" + path, "APP_DIR=" + dir}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	if got := run("/usr/local/bin:/usr/bin:/bin:/system/bin:" + termux); got != "PATH=/usr/local/bin:/usr/bin:/bin" {
+		t.Errorf("in proot-distro: %s", got)
+	}
+	if got := run("/usr/bin:/bin"); got != "PATH=/usr/bin:/bin" {
+		t.Errorf("elsewhere: %s", got)
 	}
 }

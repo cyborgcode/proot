@@ -48,6 +48,9 @@ type App struct {
 	// Schedule is an optional 5-field cron expression; the agent starts
 	// the app at each firing if it isn't already running.
 	Schedule string `json:"schedule,omitempty"`
+	// Zone is the time zone Schedule was written in, like Europe/Paris.
+	// Without one it's the server's, which in proot-distro is always UTC.
+	Zone string `json:"zone,omitempty"`
 	// Web is where the app's own web server listens: a port ("3000"), a
 	// URL on this machine, or "unix:/path/to.sock". $VARS are expanded.
 	Web  string `json:"web,omitempty"`
@@ -59,6 +62,32 @@ type App struct {
 	// Secret is random per app and handed to it as $APP_SECRET, so its
 	// local web server can refuse everyone but phoned.
 	Secret string `json:"secret,omitempty"`
+}
+
+var validColor = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
+
+// Check reports what's missing from a definition or wrong with it.
+func (a App) Check() error {
+	switch {
+	case a.Name == "" || a.Cmd == "":
+		return errors.New("an app needs a name and a command")
+	case len(a.Name) > 80:
+		return errors.New("that name is too long")
+	case a.Autorestart != "off" && a.Autorestart != "on-crash" && a.Autorestart != "always":
+		return errors.New("autorestart must be off, on-crash, or always")
+	case a.Kind != "" && a.Kind != KindWeb && a.Kind != KindTerminal && a.Kind != KindService:
+		return errors.New("kind must be web, terminal, or service")
+	case a.Kind == KindWeb && a.Web == "":
+		return errors.New("a web app needs the port its page is on")
+	case a.Color != "" && !validColor.MatchString(a.Color):
+		return errors.New("color must look like #3366ff")
+	}
+	for k := range a.Env {
+		if k == "" || strings.ContainsAny(k, "= \x00") {
+			return fmt.Errorf("%q is not a valid variable name", k)
+		}
+	}
+	return nil
 }
 
 // EffectiveKind fills in the kind for definitions that predate it.
@@ -106,6 +135,9 @@ func (a App) InstalledVersion() string {
 
 // Settings is the agent-wide configuration in ~/.phoned/config.json.
 type Settings struct {
+	// Name is what the home screen calls this machine, instead of its
+	// hostname.
+	Name string `json:"name,omitempty"`
 	// NtfyTopic is a full ntfy publish URL (e.g. https://ntfy.sh/my-alerts).
 	// Empty disables crash notifications.
 	NtfyTopic string `json:"ntfy_topic,omitempty"`

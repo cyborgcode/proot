@@ -198,11 +198,25 @@ func (s *Server) stateMessage() []byte {
 	if err != nil {
 		return message("error", map[string]any{"error": err.Error()})
 	}
-	host, _ := os.Hostname()
 	return message("state", map[string]any{
 		"apps": views, "settings": settings,
-		"host": map[string]any{"name": host, "version": s.opt.Version, "arch": runtime.GOARCH, "android": onAndroid},
+		"host": map[string]any{"name": hostName(settings), "version": s.opt.Version, "arch": runtime.GOARCH, "android": onAndroid},
 	})
+}
+
+// hostName is what to call this machine. In proot-distro the hostname is
+// always localhost, which tells you nothing.
+func hostName(settings state.Settings) string {
+	host, _ := os.Hostname()
+	switch {
+	case settings.Name != "":
+		return settings.Name
+	case host != "" && host != "localhost":
+		return host
+	case onAndroid:
+		return "My phone"
+	}
+	return "My server"
 }
 
 // freeWindows lists the tmux windows that don't belong to an app: shells
@@ -287,6 +301,9 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.Close()
 	conn.SetReadLimit(4096)
+	if n, _ := strconv.Atoi(r.URL.Query().Get("cols")); n >= 20 && n <= 500 {
+		s.sup.Columns.Store(int32(n))
+	}
 	c := &client{send: make(chan []byte, 32)}
 	s.hub.add(c)
 	defer s.hub.remove(c)
