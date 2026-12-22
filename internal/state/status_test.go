@@ -42,6 +42,8 @@ func TestInspect(t *testing.T) {
 		{"non-zero exit", RunState{PID: gone, WrapperPID: me, EndedAt: &ended, ExitCode: code(3)}, false, StatusCrashed},
 		{"killed by a signal", RunState{PID: gone, EndedAt: &ended, ExitCode: code(-1), Signal: "segmentation fault"}, false, StatusCrashed},
 		{"stopped by the user", RunState{PID: gone, EndedAt: &ended, ExitCode: code(-1), Signal: "terminated"}, true, StatusStopped},
+		{"stopped, about to start again", RunState{PID: gone, EndedAt: &ended, ExitCode: code(-1), Signal: "terminated", Stopped: true}, false, StatusStopped},
+		{"stopped, but killed before it was done", RunState{PID: gone, WrapperPID: gone}, true, StatusStopped},
 		{"ctrl-c", RunState{PID: gone, EndedAt: &ended, ExitCode: code(-1), Signal: "interrupt"}, false, StatusStopped},
 		{"ctrl-c, reported by a shell", RunState{PID: gone, EndedAt: &ended, ExitCode: code(130)}, false, StatusStopped},
 		{"gave up restarting", RunState{PID: gone, EndedAt: &ended, ExitCode: code(1), Breaker: true}, false, StatusCrashLoop},

@@ -62,7 +62,7 @@ type Supervisor struct {
 	Store   *state.Store
 	exe     string // path to the phoned binary, for wrapper invocations
 	sampler *procstat.Sampler
-	start   sync.Mutex // one launch at a time, or two could race to run one app
+	locks   sync.Map // app id -> *sync.Mutex
 }
 
 func New() (*Supervisor, error) {
@@ -71,6 +71,15 @@ func New() (*Supervisor, error) {
 		return nil, err
 	}
 	return &Supervisor{Store: state.NewStore(), exe: exe, sampler: procstat.NewSampler()}, nil
+}
+
+// lock makes requests for one app take effect one after the other, so the
+// last one wins. It returns the function that unlocks.
+func (s *Supervisor) lock(id string) func() {
+	v, _ := s.locks.LoadOrStore(id, new(sync.Mutex))
+	mu := v.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
 }
 
 // Views describes every app.
@@ -169,28 +178,66 @@ func (s *Supervisor) Get(id string) (state.App, state.Live, error) {
 	return app, state.Inspect(app), nil
 }
 
-// Start launches an app, or un-pauses a wrapper sitting at its prompt.
-// Starting a running app is a no-op.
-func (s *Supervisor) Start(id string) error {
-	s.start.Lock()
-	defer s.start.Unlock()
+// Start starts an app and returns once it's on its way. If it's running
+// already there is nothing to do.
+func (s *Supervisor) Start(id string) error { return s.begin(id, false) }
+
+// Restart starts an app over, whatever it is doing.
+func (s *Supervisor) Restart(id string) error { return s.begin(id, true) }
+
+func (s *Supervisor) begin(id string, again bool) error {
+	defer s.lock(id)()
 	app, live, err := s.Get(id)
 	if err != nil {
 		return err
 	}
 	switch live.Status {
 	case state.StatusRunning:
-		return nil
+		if !again && !state.IsStopped(id) { // or it's on its way out
+			return nil
+		}
 	case state.StatusInstalling:
 		return fmt.Errorf("%s is still installing", app.Name)
 	case state.StatusNotInstalled, state.StatusInstallFailed:
 		return fmt.Errorf("%s isn't installed", app.Name)
 	}
+	state.SetRestart(id)
 	state.SetStopped(id, false)
-	if live.Wrapper && live.Run.Proto >= state.WrapperProto && live.Run.Phase == "" {
-		return syscall.Kill(live.Run.WrapperPID, syscall.SIGUSR1)
+	if !live.Wrapper || live.Run.Proto < state.WrapperProto || live.Run.Phase != "" {
+		return s.launch(app, live)
 	}
-	return s.launch(app, live)
+	syscall.Kill(live.Run.WrapperPID, syscall.SIGUSR1)
+	if live.Child {
+		// It may take its time to finish; no need to wait for that here.
+		go func() {
+			procstat.Terminate(live.Run.PID, 5*time.Second)
+			if s.awaitRun(live) {
+				return
+			}
+			if state.TakeRestart(id) { // its window closed before it saw the request
+				s.begin(id, false)
+			}
+		}()
+		return nil
+	}
+	if s.awaitRun(live) {
+		return nil
+	}
+	return s.launch(app, state.Inspect(app))
+}
+
+// awaitRun waits until the wrapper has started something after what it was
+// doing in was. It returns false if the wrapper goes away or takes too long.
+func (s *Supervisor) awaitRun(was state.Live) bool {
+	for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if rs, _ := state.ReadRunState(was.Run.ID); rs == nil || !rs.StartedAt.Equal(was.Run.StartedAt) {
+			return true
+		}
+		if !procstat.Alive(was.Run.WrapperPID, was.Run.WrapperStart) {
+			return false
+		}
+	}
+	return false
 }
 
 // Install adds a store app (or updates it, keeping its settings) and runs
@@ -200,8 +247,7 @@ func (s *Supervisor) Install(catalogID string) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("%q is not in the store", catalogID)
 	}
-	s.start.Lock()
-	defer s.start.Unlock()
+	defer s.lock("store/" + entry.ID)()
 	apps, err := s.Store.Load()
 	if err != nil {
 		return "", err
@@ -226,6 +272,7 @@ func (s *Supervisor) Install(catalogID string) (string, error) {
 			return "", err
 		}
 	}
+	defer s.lock(id)()
 	app, live, err := s.Get(id)
 	if err != nil {
 		return "", err
@@ -235,8 +282,10 @@ func (s *Supervisor) Install(catalogID string) (string, error) {
 	}
 	// An update replaces files under a running app; stop it first.
 	if live.Child {
-		s.terminate(app, live, 8*time.Second)
+		state.SetStopped(id, true)
+		procstat.Terminate(live.Run.PID, 8*time.Second)
 	}
+	state.SetStopped(id, false)
 	return id, s.launch(app, live, "--install")
 }
 
@@ -253,86 +302,64 @@ func (s *Supervisor) launch(app state.App, live state.Live, flags ...string) err
 		// Survivors of a dead tmux would run the app twice.
 		procstat.Signal(procstat.Tree(live.Run.PID), syscall.SIGKILL)
 	}
-	if live.Wrapper {
-		tmuxctl.KillWindow(live.Run.WindowID)
-		// It writes its last state on the way out; don't let that land on
-		// top of the new one's.
-		old := []procstat.Proc{{PID: live.Run.WrapperPID, Start: live.Run.WrapperStart}}
-		for end := time.Now().Add(1500 * time.Millisecond); procstat.AnyAlive(old); time.Sleep(10 * time.Millisecond) {
-			if time.Now().After(end) {
-				procstat.Signal(old, syscall.SIGKILL)
-				break
-			}
-		}
-	}
+	closeWindow(live)
 	state.TakeRestart(app.ID)
 	// --dir pins the wrapper to the agent's state directory: the window
 	// inherits env from the tmux server, which may have been started by a
 	// user shell with a different (or no) PHONED_DIR.
 	cmd := append([]string{s.exe, "run", "--id", app.ID, "--dir", config.Dir()}, flags...)
-	began := time.Now()
+	last, _ := state.ReadRunState(app.ID)
 	if _, err := tmuxctl.NewWindow(config.SessionName, app.ID, config.Home(), cmd); err != nil {
 		return err
 	}
 	// Return once the wrapper has reported in, so that callers never see
 	// the state from before the launch.
-	for time.Since(began) < 3*time.Second {
-		if rs, _ := state.ReadRunState(app.ID); rs != nil && rs.StartedAt.After(began) {
+	for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if rs, _ := state.ReadRunState(app.ID); rs != nil && (last == nil || !rs.StartedAt.Equal(last.StartedAt)) {
 			break
 		}
-		time.Sleep(15 * time.Millisecond)
 	}
 	return nil
+}
+
+// closeWindow closes an app's window and waits for its wrapper to be gone:
+// it records its state on the way out, which mustn't land on top of
+// whatever comes next.
+func closeWindow(live state.Live) {
+	if !live.Wrapper {
+		return
+	}
+	tmuxctl.KillWindow(live.Run.WindowID)
+	old := []procstat.Proc{{PID: live.Run.WrapperPID, Start: live.Run.WrapperStart}}
+	for end := time.Now().Add(1500 * time.Millisecond); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if !procstat.AnyAlive(old) {
+			return
+		}
+	}
+	procstat.Signal(old, syscall.SIGKILL)
 }
 
 // Stop terminates the app and everything it started, and flags it to stay
 // down. The wrapper stays, showing the output.
 func (s *Supervisor) Stop(id string) error {
-	app, live, err := s.Get(id)
-	if err != nil {
+	defer s.lock(id)()
+	if _, _, err := s.Get(id); err != nil {
 		return err
 	}
+	// Flag first, look second: the wrapper records a new process first and
+	// looks at the flag second, so one that is just being launched can't
+	// be missed by both.
 	if err := state.SetStopped(id, true); err != nil {
 		return err
 	}
+	state.TakeRestart(id)
+	_, live, err := s.Get(id)
 	if live.Child {
-		go s.terminate(app, live, 5*time.Second)
+		go procstat.Terminate(live.Run.PID, 5*time.Second)
+	} else if live.Wrapper && live.Run.Proto >= state.WrapperProto {
+		syscall.Kill(live.Run.WrapperPID, syscall.SIGUSR1) // it may be about to restart
 	}
-	return nil
-}
-
-// Restart relaunches an app; a stopped one simply starts.
-func (s *Supervisor) Restart(id string) error {
-	app, live, err := s.Get(id)
-	if err != nil {
-		return err
-	}
-	if !live.Child || live.Run.Phase == state.PhaseInstall {
-		return s.Start(id)
-	}
-	state.SetStopped(id, false)
-	if live.Run.Proto < state.WrapperProto || !live.Wrapper {
-		return s.launch(app, live)
-	}
-	if err := state.SetRestart(id); err != nil {
-		return err
-	}
-	go s.terminate(app, live, 5*time.Second)
-	return nil
-}
-
-// terminate asks an app's process tree to exit and kills what's left after
-// grace. The tree is captured up front: once the root exits its children
-// are reparented and couldn't be found any more.
-func (s *Supervisor) terminate(app state.App, live state.Live, grace time.Duration) {
-	tree := procstat.Tree(live.Run.PID)
-	procstat.Signal(tree, syscall.SIGTERM)
-	for end := time.Now().Add(grace); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
-		if !procstat.AnyAlive(tree) {
-			return
-		}
-	}
-	procstat.Signal(tree, syscall.SIGKILL)
+	return err
 }
 
 // SendSignal delivers a signal to the running app's process tree.
@@ -352,18 +379,16 @@ func (s *Supervisor) SendSignal(id string, sig syscall.Signal) error {
 // state. For store apps that includes the installed files; anything the
 // user made lives outside of them.
 func (s *Supervisor) Delete(id string) error {
-	s.start.Lock()
-	defer s.start.Unlock()
+	defer s.lock(id)()
 	app, live, err := s.Get(id)
 	if err != nil {
 		return err
 	}
 	if live.Child {
-		s.terminate(app, live, 3*time.Second)
+		state.SetStopped(id, true)
+		procstat.Terminate(live.Run.PID, 3*time.Second)
 	}
-	if live.Wrapper {
-		tmuxctl.KillWindow(live.Run.WindowID)
-	}
+	closeWindow(live)
 	if err := s.Store.Delete(id); err != nil {
 		return err
 	}

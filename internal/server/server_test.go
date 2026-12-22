@@ -10,14 +10,18 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
 
 	"github.com/gorilla/websocket"
 
+	"phoned/internal/config"
 	"phoned/internal/runner"
+	"phoned/internal/state"
 )
 
 // The agent launches its own binary as the wrapper, which here is this test.
@@ -204,6 +208,66 @@ func TestAppLifecycle(t *testing.T) {
 	if !tm.until(func() bool { return tm.ended }) {
 		t.Error("removing the app didn't end its terminal")
 	}
+	if left, _ := filepath.Glob(config.StateDir() + "/*"); len(left) > 0 {
+		t.Errorf("removing the app left %v", left)
+	}
+}
+
+// The last button pressed wins, however quickly it follows the one before
+// it, and nothing along the way looks like the app failed.
+func TestQuickPresses(t *testing.T) {
+	p := start(t)
+	for name, cmd := range map[string]string{
+		"quick": "exec sleep 999",
+		"slow":  "trap 'sleep .15; exit 0' TERM; while :; do sleep .05; done", // finishes its work first
+	} {
+		p.call("POST", "/api/apps", map[string]any{"name": name, "cmd": cmd, "autorestart": "on-crash"}, nil)
+	}
+	var wg sync.WaitGroup
+	for _, id := range []string{"quick", "slow"} {
+		p.status(id, "running")
+		wg.Go(func() {
+			app := state.App{ID: id}
+			for _, c := range []struct{ press, want string }{
+				{"stop", "stopped"},
+				{"start", "running"},
+				{"restart stop", "stopped"},
+				{"start stop", "stopped"},
+				{"start restart", "running"},
+				{"stop start", "running"},
+				{"stop restart", "running"},
+				{"restart stop start stop", "stopped"},
+				{"restart restart", "running"},
+			} {
+				for _, action := range strings.Fields(c.press) {
+					p.call("POST", "/api/apps/"+id+"/action", map[string]string{"action": action}, nil)
+				}
+				// Watch closely until it has been what it should be for a while.
+				var since time.Time
+				trail := []string{}
+				for end := time.Now().Add(4 * time.Second); ; time.Sleep(200 * time.Microsecond) {
+					st := state.Inspect(app).Status
+					if len(trail) == 0 || trail[len(trail)-1] != st {
+						trail = append(trail, st)
+						since = time.Now()
+					}
+					if st == c.want && time.Since(since) > 450*time.Millisecond {
+						break
+					}
+					if time.Now().After(end) {
+						t.Errorf("%s: %s: ended up %s", id, c.press, st)
+						break
+					}
+				}
+				for _, st := range trail {
+					if st != "running" && st != "stopped" {
+						t.Errorf("%s: %s: looked %s on the way: %v", id, c.press, st, trail)
+					}
+				}
+			}
+		})
+	}
+	wg.Wait()
 }
 
 func TestCrash(t *testing.T) {

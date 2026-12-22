@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -49,8 +50,9 @@ type wrapper struct {
 	windowID string
 	tty      *term.State // as the window started, to clean up after apps
 
-	// poke wakes waitKey: the agent sends SIGUSR1 for "start now".
+	// poke wakes waitKey: the agent sends SIGUSR1 for "look at the flags".
 	pokeR, pokeW int
+	closing      atomic.Bool // the window is going away and we with it
 
 	mu sync.Mutex // guards rs between main loop and signal handler
 	rs *state.RunState
@@ -92,8 +94,11 @@ func Main(id string, install bool) int {
 				// The window is going away: someone closed it, or the whole
 				// machine is shutting down. Take the app along, and note
 				// that it wasn't the app's doing.
+				w.closing.Store(true)
 				w.killChild()
-				w.recordEnd(nil, s.(syscall.Signal).String(), func(rs *state.RunState) { rs.Closed = true })
+				w.recordEnd(nil, s.(syscall.Signal).String(), func(rs *state.RunState) {
+					rs.Closed, rs.Stopped = true, state.IsStopped(w.id)
+				})
 				os.Exit(1)
 			}
 		}
@@ -143,6 +148,7 @@ func (w *wrapper) loop() int {
 		launches = append(launches, time.Now())
 
 		res := w.runChild(app, "", app.Cmd, restarts)
+		stopped := state.IsStopped(w.id)
 		if state.TakeRestart(w.id) {
 			manual()
 			continue
@@ -150,17 +156,17 @@ func (w *wrapper) loop() int {
 		if res.dur >= goodRun {
 			backoffN = 0
 		}
-		if res.failed() && !state.IsStopped(w.id) {
+		if res.failed() && !stopped {
 			w.captureCrash() // before recording the end, so the log is there when the UI asks
 		}
-		tripped := recent(launches) >= breakerCount &&
+		tripped := !stopped && recent(launches) >= breakerCount &&
 			(app.Autorestart == "always" || (app.Autorestart == "on-crash" && res.failed()))
 		w.recordEnd(&res.code, res.signal, func(rs *state.RunState) {
-			rs.Breaker = tripped && !state.IsStopped(w.id)
+			rs.Stopped, rs.Breaker = stopped, tripped
 		})
 
 		switch {
-		case state.IsStopped(w.id):
+		case stopped:
 			w.printf("stopped — press r to start, q to close")
 			if !w.waitKey(0) {
 				return 0
@@ -190,7 +196,6 @@ func (w *wrapper) loop() int {
 			}
 			manual()
 		}
-		state.SetStopped(w.id, false) // restarting implies un-stopping
 	}
 }
 
@@ -297,9 +302,20 @@ func (w *wrapper) runChild(app state.App, phase, line string, restarts int) resu
 		w.recordStart(0, phase, restarts)
 		return result{code: 127}
 	}
+	state.TakeRestart(w.id) // this is the run that was asked for
 	w.recordStart(cmd.Process.Pid, phase, restarts)
+	if phase == "" && state.IsStopped(w.id) {
+		// Someone pressed Stop while it was being launched, when there
+		// was no process yet that the agent could have signalled.
+		go procstat.Terminate(cmd.Process.Pid, 5*time.Second)
+	}
 
 	err := cmd.Wait()
+	if w.closing.Load() {
+		// The signal handler is recording this and about to exit. Starting
+		// anything now would leave it frozen forever under proot.
+		select {}
+	}
 	w.reclaimTerminal()
 	res := result{dur: time.Since(start)}
 	var ee *exec.ExitError
@@ -370,6 +386,16 @@ func (w *wrapper) recordEnd(exitCode *int, sigName string, more ...func(*state.R
 	state.WriteRunState(w.rs)
 }
 
+// recordStopped notes that the restart that was coming up is called off.
+func (w *wrapper) recordStopped() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.rs != nil {
+		w.rs.Stopped = true
+		state.WriteRunState(w.rs)
+	}
+}
+
 // captureCrash snapshots the pane's last lines — the app's "last words".
 func (w *wrapper) captureCrash() {
 	if w.paneID == "" {
@@ -380,42 +406,40 @@ func (w *wrapper) captureCrash() {
 	}
 }
 
-// waitKey blocks until 'r' or a poke from the agent (true) or 'q' (false).
-// With timeout > 0 it returns true when the timer fires.
+// waitKey blocks until someone wants the app started again: 'r' in the
+// terminal, or a request from the agent. It returns false for 'q'. With
+// timeout > 0 it also returns true when that has passed.
 func (w *wrapper) waitKey(timeout time.Duration) bool {
 	fd := int(os.Stdin.Fd())
 	if old, err := term.MakeRaw(fd); err == nil {
 		defer term.Restore(fd, old)
 	}
-	w.drainPokes()
 	var deadline time.Time
 	if timeout > 0 {
 		deadline = time.Now().Add(timeout)
 	}
 	for {
-		if !deadline.IsZero() {
-			if time.Now().After(deadline) {
-				return true
-			}
-			// A Stop from the UI during a backoff wait cancels the restart.
-			if state.IsStopped(w.id) {
-				w.printf("stopped — press r to start, q to close")
-				deadline = time.Time{}
-			}
+		// Drain first, look second: a request made in between is found now
+		// or wakes the poll below.
+		w.drainPokes()
+		if !deadline.IsZero() && state.IsStopped(w.id) {
+			w.recordStopped() // Stop calls off the restart that was coming
+			w.printf("stopped — press r to start, q to close")
+			deadline = time.Time{}
 		}
-		// Go keeps fd 0 in blocking mode, so timeouts need poll(2). With
-		// no deadline there is nothing to check between keys.
+		if state.TakeRestart(w.id) {
+			return true
+		}
+		// Go keeps fd 0 in blocking mode, so timeouts need poll(2).
 		ms := -1
 		if !deadline.IsZero() {
-			ms = 300
+			if ms = int(time.Until(deadline).Milliseconds()) + 1; ms <= 0 {
+				return true
+			}
 		}
 		pfd := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}, {Fd: int32(w.pokeR), Events: unix.POLLIN}}
-		if n, err := unix.Poll(pfd, ms); err != nil || n == 0 {
+		if n, err := unix.Poll(pfd, ms); err != nil || n == 0 || pfd[0].Revents == 0 {
 			continue
-		}
-		if pfd[1].Revents != 0 {
-			w.drainPokes()
-			return true
 		}
 		var b [1]byte
 		if n, err := unix.Read(fd, b[:]); err != nil || n == 0 {
@@ -423,6 +447,7 @@ func (w *wrapper) waitKey(timeout time.Duration) bool {
 		}
 		switch b[0] {
 		case 'r', 'R':
+			state.SetStopped(w.id, false)
 			return true
 		case 'q', 'Q':
 			return false

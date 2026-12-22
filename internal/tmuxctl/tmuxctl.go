@@ -114,6 +114,8 @@ func NewWindow(session, name, cwd string, cmd []string) (windowID string, err er
 	}
 	opts = append(opts, cmd...)
 
+	creating.Lock() // or two at once would both try to create the session
+	defer creating.Unlock()
 	args := append([]string{"new-window", "-d", "-t", "=" + session + ":"}, opts...)
 	out, err := run(args...)
 	if err != nil && (noServer(out) || strings.Contains(out, "can't find")) {
@@ -138,6 +140,8 @@ func NewWindow(session, name, cwd string, cmd []string) (windowID string, err er
 	}
 	return id, nil
 }
+
+var creating sync.Mutex
 
 // userConfig reports whether the user has a tmux configuration.
 func userConfig() bool {

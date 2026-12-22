@@ -4,7 +4,8 @@
 // Write discipline (this is what keeps the design race-free):
 //   - apps.json is written only by the agent (API), read by the wrapper.
 //   - state/<id>.json is written only by the wrapper, read by the agent.
-//   - the .stopped and .restart flags are how the agent talks to the wrapper.
+//   - the flags .stopped and .restart, and SIGUSR1 for "look at them now",
+//     are how the agent talks to the wrapper.
 //
 // All writes are atomic (temp file + rename).
 package state
@@ -144,7 +145,7 @@ func UpdateSettings(fn func(*Settings)) (Settings, error) {
 
 // WrapperProto is bumped when the agent starts relying on wrapper behavior
 // older wrappers (still running across an upgrade) don't have.
-const WrapperProto = 2
+const WrapperProto = 3
 
 // PhaseInstall marks a run that is the store's install script, not the app.
 const PhaseInstall = "install"
@@ -167,6 +168,9 @@ type RunState struct {
 	// Closed means the app didn't end by itself: its window was taken away,
 	// as happens to everything at once when the machine shuts down.
 	Closed bool `json:"closed,omitempty"`
+	// Stopped means a person ended it. Unlike the flag, which is a request,
+	// this stays true when the app is about to be started again.
+	Stopped bool `json:"stopped,omitempty"`
 	// Restarts counts automatic restarts since a person last started it.
 	Restarts int  `json:"restarts,omitempty"`
 	Breaker  bool `json:"breaker,omitempty"` // crash loop: wrapper gave up
@@ -311,7 +315,11 @@ func RemoveRunState(id string) {
 	os.Remove(config.RestartFlag(id))
 }
 
-// SetStopped records that the user asked for this app to stay down.
+// The two flags are requests to the wrapper. It reads .stopped before
+// .restart, so to turn a stop into a start, set the second and then clear
+// the first: at no point do they add up to "it ended by itself".
+
+// SetStopped asks for the app to stay down.
 func SetStopped(id string, stopped bool) error {
 	return setFlag(config.StoppedFlag(id), stopped)
 }
@@ -321,11 +329,11 @@ func IsStopped(id string) bool {
 	return err == nil
 }
 
-// SetRestart asks the wrapper to relaunch the app as soon as it exits,
-// without treating that exit as a crash.
+// SetRestart asks for a new run: as soon as the current one ends, or right
+// away if there is none. The next run to start fulfils it.
 func SetRestart(id string) error { return setFlag(config.RestartFlag(id), true) }
 
-// TakeRestart consumes the restart request, if there is one.
+// TakeRestart consumes the request for a new run, if there is one.
 func TakeRestart(id string) bool { return os.Remove(config.RestartFlag(id)) == nil }
 
 func setFlag(path string, on bool) error {

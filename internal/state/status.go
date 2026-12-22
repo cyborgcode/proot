@@ -63,12 +63,12 @@ func Inspect(app App) Live {
 		l.Status = StatusRunning
 	case !app.Installed():
 		l.Status = StatusNotInstalled
-	case rs.EndedAt == nil, rs.Closed && !IsStopped(app.ID):
-		l.Status = StatusKilled
 	case rs.Breaker:
 		l.Status = StatusCrashLoop
-	case IsStopped(app.ID), Interrupted(rs.ExitCode, rs.Signal):
+	case rs.Stopped, IsStopped(app.ID), Interrupted(rs.ExitCode, rs.Signal):
 		l.Status = StatusStopped
+	case rs.EndedAt == nil, rs.Closed:
+		l.Status = StatusKilled
 	case clean:
 		l.Status = StatusExited
 	default:

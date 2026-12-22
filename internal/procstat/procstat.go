@@ -104,6 +104,20 @@ func AnyAlive(procs []Proc) bool {
 	return false
 }
 
+// Terminate asks root and everything it started to exit, waits up to grace,
+// and kills what's left. The tree is captured up front: once the root exits
+// its children are reparented and couldn't be found any more.
+func Terminate(root int, grace time.Duration) {
+	tree := Tree(root)
+	Signal(tree, syscall.SIGTERM)
+	for end := time.Now().Add(grace); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+		if !AnyAlive(tree) {
+			return
+		}
+	}
+	Signal(tree, syscall.SIGKILL)
+}
+
 // scan reads every /proc/<pid>/stat once. One pass serves all apps.
 func scan() map[int]proc {
 	entries, err := os.ReadDir("/proc")
