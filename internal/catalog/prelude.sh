@@ -63,6 +63,13 @@ need_node() {
 		return 0
 	fi
 	home="$PHONED_RUNTIME/node-v$v"
+	# Apps being installed at the same time take turns, and share it.
+	mkdir -p "$PHONED_RUNTIME"
+	exec 9>"$PHONED_RUNTIME/.lock"
+	if command -v flock >/dev/null 2>&1 && ! flock -n 9; then
+		say "Waiting for another install to finish"
+		flock 9
+	fi
 	if [ ! -x "$home/bin/node" ]; then
 		say "Getting Node.js $v"
 		fetch "https://nodejs.org/dist/v$v/node-v$v-linux-$(by_arch arm64 x64).tar.gz" \
@@ -73,6 +80,7 @@ need_node() {
 		rm node.tgz
 		mv "$home.part" "$home"
 	fi
+	exec 9>&-
 	PATH="$home/bin:$PATH"
 	export PATH
 	echo "PATH='$home/bin':\"\$PATH\"; export PATH" >>"$APP_DIR/.env.sh"

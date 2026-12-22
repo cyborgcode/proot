@@ -39,8 +39,11 @@ func Inspect(app App) Live {
 	}
 	l := Live{
 		Run:     rs,
-		Child:   procstat.Alive(rs.PID, rs.PIDStart),
+		Child:   rs.Procs().Alive(),
 		Wrapper: procstat.Alive(rs.WrapperPID, rs.WrapperStart),
+	}
+	if rs.WrapperStart == 0 { // recorded by phoned 0.4: look closer
+		l.Wrapper = l.Wrapper && procstat.HasArg(rs.WrapperPID, app.ID)
 	}
 	clean := rs.ExitCode != nil && *rs.ExitCode == 0 && rs.Signal == ""
 	// Without an end time the app is running as long as either process

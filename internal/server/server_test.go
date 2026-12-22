@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -211,6 +212,47 @@ func TestAppLifecycle(t *testing.T) {
 	if left, _ := filepath.Glob(config.StateDir() + "/*"); len(left) > 0 {
 		t.Errorf("removing the app left %v", left)
 	}
+}
+
+// Children can outlive their parent, for example when Android kills only the
+// parent to free memory. They'd keep the app's port, so its next start would
+// fail, and nobody would know they're there.
+func TestOrphans(t *testing.T) {
+	p := start(t)
+	mark := fmt.Sprintf("87%d", os.Getpid())
+	orphans := func() int {
+		out, _ := exec.Command("pgrep", "-fc", "^sleep "+mark).Output()
+		var n int
+		fmt.Sscan(string(out), &n)
+		return n
+	}
+	killShell := func() {
+		rs, err := state.ReadRunState("a")
+		if err != nil || rs == nil {
+			t.Fatal(rs, err)
+		}
+		syscall.Kill(rs.PID, syscall.SIGKILL)
+		p.status("a", "crashed")
+		if orphans() != 1 {
+			t.Fatal("this test needs the child to survive its parent")
+		}
+	}
+	p.call("POST", "/api/apps", map[string]any{"name": "a", "cmd": "sleep " + mark + "; true"}, nil)
+	p.status("a", "running")
+	p.wait("child", func() bool { return orphans() == 1 })
+	first, _ := exec.Command("pgrep", "-f", "^sleep "+mark).Output()
+
+	killShell()
+	p.call("POST", "/api/apps/a/action", map[string]string{"action": "start"}, nil)
+	p.status("a", "running")
+	p.wait("the old child to be replaced", func() bool {
+		now, _ := exec.Command("pgrep", "-f", "^sleep "+mark).Output()
+		return orphans() == 1 && string(now) != string(first)
+	})
+
+	killShell()
+	p.call("DELETE", "/api/apps/a", nil, nil)
+	p.wait("everything to be gone after deleting", func() bool { return orphans() == 0 })
 }
 
 // The last button pressed wins, however quickly it follows the one before

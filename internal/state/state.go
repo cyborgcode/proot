@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"phoned/internal/config"
+	"phoned/internal/procstat"
 )
 
 // App kinds decide what tapping the icon does.
@@ -174,6 +175,11 @@ type RunState struct {
 	// Restarts counts automatic restarts since a person last started it.
 	Restarts int  `json:"restarts,omitempty"`
 	Breaker  bool `json:"breaker,omitempty"` // crash loop: wrapper gave up
+}
+
+// Procs is what this run consists of, for signalling it.
+func (rs *RunState) Procs() procstat.Run {
+	return procstat.Run{Root: rs.PID, Start: rs.PIDStart, Wrapper: rs.WrapperPID}
 }
 
 var validID = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)

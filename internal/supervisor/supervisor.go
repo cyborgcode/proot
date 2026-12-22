@@ -210,7 +210,7 @@ func (s *Supervisor) begin(id string, again bool) error {
 	if live.Child {
 		// It may take its time to finish; no need to wait for that here.
 		go func() {
-			procstat.Terminate(live.Run.PID, 5*time.Second)
+			live.Run.Procs().Terminate(5 * time.Second)
 			if s.awaitRun(live) {
 				return
 			}
@@ -283,7 +283,7 @@ func (s *Supervisor) Install(catalogID string) (string, error) {
 	// An update replaces files under a running app; stop it first.
 	if live.Child {
 		state.SetStopped(id, true)
-		procstat.Terminate(live.Run.PID, 8*time.Second)
+		live.Run.Procs().Terminate(8 * time.Second)
 	}
 	state.SetStopped(id, false)
 	return id, s.launch(app, live, "--install")
@@ -298,9 +298,9 @@ func newSecret() (string, error) {
 // launch opens a window with a fresh wrapper, replacing whatever is left of
 // the previous one.
 func (s *Supervisor) launch(app state.App, live state.Live, flags ...string) error {
-	if live.Child {
+	if live.Run != nil && !live.Wrapper {
 		// Survivors of a dead tmux would run the app twice.
-		procstat.Signal(procstat.Tree(live.Run.PID), syscall.SIGKILL)
+		live.Run.Procs().Terminate(2 * time.Second)
 	}
 	closeWindow(live)
 	state.TakeRestart(app.ID)
@@ -336,7 +336,7 @@ func closeWindow(live state.Live) {
 			return
 		}
 	}
-	procstat.Signal(old, syscall.SIGKILL)
+	syscall.Kill(live.Run.WrapperPID, syscall.SIGKILL)
 }
 
 // Stop terminates the app and everything it started, and flags it to stay
@@ -355,7 +355,7 @@ func (s *Supervisor) Stop(id string) error {
 	state.TakeRestart(id)
 	_, live, err := s.Get(id)
 	if live.Child {
-		go procstat.Terminate(live.Run.PID, 5*time.Second)
+		go live.Run.Procs().Terminate(5 * time.Second)
 	} else if live.Wrapper && live.Run.Proto >= state.WrapperProto {
 		syscall.Kill(live.Run.WrapperPID, syscall.SIGUSR1) // it may be about to restart
 	}
@@ -371,7 +371,7 @@ func (s *Supervisor) SendSignal(id string, sig syscall.Signal) error {
 	if !live.Child {
 		return fmt.Errorf("app %s is not running", id)
 	}
-	procstat.Signal(procstat.Tree(live.Run.PID), sig)
+	live.Run.Procs().Signal(sig)
 	return nil
 }
 
@@ -384,9 +384,9 @@ func (s *Supervisor) Delete(id string) error {
 	if err != nil {
 		return err
 	}
-	if live.Child {
+	if live.Run != nil {
 		state.SetStopped(id, true)
-		procstat.Terminate(live.Run.PID, 3*time.Second)
+		live.Run.Procs().Terminate(3 * time.Second)
 	}
 	closeWindow(live)
 	if err := s.Store.Delete(id); err != nil {

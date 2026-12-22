@@ -6,6 +6,7 @@ package procstat
 
 import (
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,6 +21,8 @@ const clockTicks = 100
 
 type proc struct {
 	pid, ppid int
+	pgrp      int    // process group and
+	session   int    // session: inherited, and kept when a parent dies
 	start     uint64 // jiffies after boot; with pid, identifies a process
 	zombie    bool
 	jiffies   uint64 // utime + stime
@@ -38,17 +41,20 @@ func read(pid int) (proc, bool) {
 	if i < 0 || i+2 > len(s) {
 		return proc{}, false
 	}
-	// f[n] is field n+3 of proc(5): state, ppid, ... utime, stime, starttime, rss
+	// f[n] is field n+3 of proc(5): state, ppid, pgrp, session, ... utime,
+	// stime, ... starttime, ... rss
 	f := strings.Fields(s[i+2:])
 	if len(f) < 22 {
 		return proc{}, false
 	}
 	ppid, _ := strconv.Atoi(f[1])
+	pgrp, _ := strconv.Atoi(f[2])
+	session, _ := strconv.Atoi(f[3])
 	ut, _ := strconv.ParseUint(f[11], 10, 64)
 	st, _ := strconv.ParseUint(f[12], 10, 64)
 	start, _ := strconv.ParseUint(f[19], 10, 64)
 	rss, _ := strconv.ParseInt(f[21], 10, 64)
-	return proc{pid: pid, ppid: ppid, start: start, zombie: f[0] == "Z",
+	return proc{pid: pid, ppid: ppid, pgrp: pgrp, session: session, start: start, zombie: f[0] == "Z",
 		jiffies: ut + st, rssPages: rss}, true
 }
 
@@ -70,26 +76,101 @@ func Alive(pid int, start uint64) bool {
 	return ok && !p.zombie && (start == 0 || p.start == start)
 }
 
+// HasArg reports whether pid was started with arg on its command line.
+func HasArg(pid int, arg string) bool {
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline")
+	return err == nil && slices.Contains(strings.Split(string(b), "\x00"), arg)
+}
+
 // Proc identifies one process.
 type Proc struct {
 	PID   int
 	Start uint64
 }
 
-// Tree returns root and all its descendants, root first.
-func Tree(root int) []Proc {
-	var out []Proc
-	for _, p := range subtree(scan(), root) {
-		out = append(out, Proc{p.pid, p.start})
-	}
-	return out
+// Run is one run of an app: everything that came from the process Root,
+// which the wrapper started as the leader of a process group of its own.
+type Run struct {
+	Root    int
+	Start   uint64 // Root's start time
+	Wrapper int    // leads the terminal session they all live in
 }
 
-// Signal delivers sig to every process in procs that is still the same one.
-func Signal(procs []Proc, sig syscall.Signal) {
-	for _, p := range procs {
+// members finds the run's living processes: Root's descendants, and those
+// whose parent died, which only the group they inherited still gives away.
+// A group number alone could have been reused since, but not in the same
+// session by something at least as old as the run.
+func (r Run) members() (tree, group []Proc) {
+	all := scan()
+	if root, ok := all[r.Root]; ok && r.isRoot(root) {
+		for _, p := range subtree(all, r.Root) {
+			if !p.zombie && !r.owns(p) {
+				tree = append(tree, Proc{p.pid, p.start})
+			}
+		}
+	}
+	for _, p := range all {
+		if !p.zombie && r.owns(p) {
+			group = append(group, Proc{p.pid, p.start})
+		}
+	}
+	return tree, group
+}
+
+// Alive reports whether the app's own process, the one at the root of
+// everything else, is still running.
+func (r Run) Alive() bool {
+	if r.Root <= 0 {
+		return false
+	}
+	p, ok := read(r.Root)
+	return ok && !p.zombie && r.isRoot(p)
+}
+
+func (r Run) isRoot(p proc) bool {
+	if r.Start == 0 { // recorded by phoned 0.4, which didn't note it
+		return p.ppid == r.Wrapper || p.session == r.Wrapper
+	}
+	return p.start == r.Start
+}
+
+func (r Run) owns(p proc) bool {
+	return r.Root > 0 && p.pgrp == r.Root && p.session == r.Wrapper && p.start >= r.Start
+}
+
+// Signal sends sig to every process of the run and returns them. The group
+// gets it from the kernel in one go, so that a process starting another at
+// this very moment can't leave one behind.
+func (r Run) Signal(sig syscall.Signal) []Proc {
+	tree, group := r.members()
+	if len(group) > 0 {
+		syscall.Kill(-r.Root, sig)
+	}
+	for _, p := range tree {
 		if Alive(p.PID, p.Start) {
 			syscall.Kill(p.PID, sig)
+		}
+	}
+	return append(tree, group...)
+}
+
+// Terminate asks the whole run to exit, waits up to grace, and kills what
+// is left. What only appears while the others are shutting down belongs to
+// that, so it's left alone until they are done.
+func (r Run) Terminate(grace time.Duration) {
+	asked := r.Signal(syscall.SIGTERM)
+	for end := time.Now().Add(grace); len(asked) > 0; time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(end) {
+			r.Signal(syscall.SIGKILL)
+			for _, p := range asked { // including any whose parent is gone
+				if Alive(p.PID, p.Start) {
+					syscall.Kill(p.PID, syscall.SIGKILL)
+				}
+			}
+			return
+		}
+		if !AnyAlive(asked) {
+			asked = r.Signal(syscall.SIGTERM)
 		}
 	}
 }
@@ -102,20 +183,6 @@ func AnyAlive(procs []Proc) bool {
 		}
 	}
 	return false
-}
-
-// Terminate asks root and everything it started to exit, waits up to grace,
-// and kills what's left. The tree is captured up front: once the root exits
-// its children are reparented and couldn't be found any more.
-func Terminate(root int, grace time.Duration) {
-	tree := Tree(root)
-	Signal(tree, syscall.SIGTERM)
-	for end := time.Now().Add(grace); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
-		if !AnyAlive(tree) {
-			return
-		}
-	}
-	Signal(tree, syscall.SIGKILL)
 }
 
 // scan reads every /proc/<pid>/stat once. One pass serves all apps.

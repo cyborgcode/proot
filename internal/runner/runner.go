@@ -95,7 +95,7 @@ func Main(id string, install bool) int {
 				// machine is shutting down. Take the app along, and note
 				// that it wasn't the app's doing.
 				w.closing.Store(true)
-				w.killChild()
+				w.signalRun(func(r procstat.Run) { r.Signal(syscall.SIGTERM) })
 				w.recordEnd(nil, s.(syscall.Signal).String(), func(rs *state.RunState) {
 					rs.Closed, rs.Stopped = true, state.IsStopped(w.id)
 				})
@@ -275,7 +275,13 @@ func (w *wrapper) runChild(app state.App, phase, line string, restarts int) resu
 	if _, err := os.Stat(config.EnvFile(app.ID)); err == nil && phase == "" {
 		line = ". " + shellQuote(config.EnvFile(app.ID)) + "\n" + line
 	}
-	// A socket left behind by a killed app would block the next start.
+	// Whatever a killed app left behind would block the next start: its
+	// socket, or children that still hold its port.
+	w.signalRun(func(r procstat.Run) {
+		if syscall.Kill(-r.Root, 0) == nil {
+			r.Terminate(3 * time.Second)
+		}
+	})
 	os.Remove(config.SockFile(app.ID))
 
 	cmd := exec.Command("sh", "-c", line)
@@ -307,7 +313,7 @@ func (w *wrapper) runChild(app state.App, phase, line string, restarts int) resu
 	if phase == "" && state.IsStopped(w.id) {
 		// Someone pressed Stop while it was being launched, when there
 		// was no process yet that the agent could have signalled.
-		go procstat.Terminate(cmd.Process.Pid, 5*time.Second)
+		go w.rs.Procs().Terminate(5 * time.Second)
 	}
 
 	err := cmd.Wait()
@@ -345,15 +351,13 @@ func (w *wrapper) reclaimTerminal() {
 	fmt.Print("\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?1l\x1b>\x1b[?25h\x1b[0m")
 }
 
-func (w *wrapper) killChild() {
+// signalRun reaches everything the last run started, even what outlived it.
+func (w *wrapper) signalRun(do func(procstat.Run)) {
 	w.mu.Lock()
-	var pid int
-	if w.rs != nil && w.rs.EndedAt == nil {
-		pid = w.rs.PID
-	}
+	rs := w.rs
 	w.mu.Unlock()
-	if pid > 0 {
-		procstat.Signal(procstat.Tree(pid), syscall.SIGTERM)
+	if rs != nil && rs.PID > 0 {
+		do(rs.Procs())
 	}
 }
 

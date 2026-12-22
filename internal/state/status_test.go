@@ -38,6 +38,7 @@ func TestInspect(t *testing.T) {
 		{"pids reused by others", RunState{PID: me, PIDStart: start + 1, WrapperPID: me, WrapperStart: start + 1}, false, StatusKilled},
 		{"shut down with the machine", RunState{PID: gone, WrapperPID: gone, EndedAt: &ended, Signal: "hangup", Closed: true}, false, StatusKilled},
 		{"stopped, then shut down", RunState{PID: gone, WrapperPID: gone, EndedAt: &ended, Signal: "hangup", Closed: true}, true, StatusStopped},
+		{"pids reused, in a file from 0.4", RunState{PID: me, WrapperPID: me}, false, StatusKilled},
 		{"clean exit", RunState{PID: gone, WrapperPID: me, EndedAt: &ended, ExitCode: code(0)}, false, StatusExited},
 		{"non-zero exit", RunState{PID: gone, WrapperPID: me, EndedAt: &ended, ExitCode: code(3)}, false, StatusCrashed},
 		{"killed by a signal", RunState{PID: gone, EndedAt: &ended, ExitCode: code(-1), Signal: "segmentation fault"}, false, StatusCrashed},
