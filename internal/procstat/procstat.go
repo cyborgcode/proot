@@ -127,6 +127,11 @@ func (r Run) Alive() bool {
 	return ok && !p.zombie && r.isRoot(p)
 }
 
+// gone is a quick way to find out that nothing is left of the run.
+func (r Run) gone() bool {
+	return r.Root <= 0 || (!r.Alive() && syscall.Kill(-r.Root, 0) == syscall.ESRCH)
+}
+
 func (r Run) isRoot(p proc) bool {
 	if r.Start == 0 { // recorded by phoned 0.4, which didn't note it
 		return p.ppid == r.Wrapper || p.session == r.Wrapper
@@ -158,6 +163,9 @@ func (r Run) Signal(sig syscall.Signal) []Proc {
 // is left. What only appears while the others are shutting down belongs to
 // that, so it's left alone until they are done.
 func (r Run) Terminate(grace time.Duration) {
+	if r.gone() {
+		return
+	}
 	asked := r.Signal(syscall.SIGTERM)
 	for end := time.Now().Add(grace); len(asked) > 0; time.Sleep(50 * time.Millisecond) {
 		if time.Now().After(end) {

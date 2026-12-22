@@ -91,7 +91,8 @@ func (p *phoned) call(method, path string, in any, out any) int {
 type appInfo struct {
 	ID, Status, Line string
 	Restarts         int
-	HasWindow        bool `json:"has_window"`
+	HasWindow        bool   `json:"has_window"`
+	StartedAt        string `json:"started_at"`
 }
 
 func (p *phoned) app(id string) appInfo {
@@ -124,6 +125,7 @@ type terminal struct {
 	*websocket.Conn
 	screen  strings.Builder
 	history string
+	synced  bool // the last request for history was answered
 	ended   bool
 }
 
@@ -134,7 +136,10 @@ func (p *phoned) terminal(where string) *terminal {
 		p.t.Fatal(err)
 	}
 	p.t.Cleanup(func() { c.Close() })
-	return &terminal{Conn: c}
+	tm := &terminal{Conn: c}
+	// Old versions of tmux drop what is typed before there's a screen.
+	tm.until(func() bool { return tm.screen.Len() > 0 || tm.ended })
+	return tm
 }
 
 // until reads until ok says so or a few seconds pass.
@@ -148,7 +153,7 @@ func (tm *terminal) until(ok func() bool) bool {
 		case kind == websocket.TextMessage:
 			tm.ended = tm.ended || strings.Contains(string(b), `"exit"`)
 		case b[0] == frameHistory:
-			tm.history = string(b[2:])
+			tm.history, tm.synced = string(b[2:]), true
 		default:
 			tm.screen.Write(b[1:])
 		}
@@ -171,11 +176,12 @@ func TestAppLifecycle(t *testing.T) {
 		fmt.Sscan(string(out), &n)
 		return n
 	}
-	if c := p.call("POST", "/api/apps", map[string]any{"name": "My Bot", "cmd": "echo ready; sleep " + mark + "; echo after", "autorestart": "on-crash"}, nil); c != 201 {
+	if c := p.call("POST", "/api/apps", map[string]any{"name": "My Bot", "cmd": "echo ready " + strings.Repeat("x", 150) + "; sleep " + mark + "; echo after", "autorestart": "on-crash"}, nil); c != 201 {
 		t.Fatalf("create: %d", c)
 	}
 	p.status("my-bot", "running")
-	p.wait("output", func() bool { return p.app("my-bot").Line == "ready" })
+	// The line is longer than the window is wide, but shown from its start.
+	p.wait("output", func() bool { return strings.HasPrefix(p.app("my-bot").Line, "ready x") })
 
 	p.call("POST", "/api/apps/my-bot/action", map[string]string{"action": "stop"}, nil)
 	p.status("my-bot", "stopped")
@@ -187,8 +193,12 @@ func TestAppLifecycle(t *testing.T) {
 	p.call("POST", "/api/apps/my-bot/action", map[string]string{"action": "start"}, nil)
 	p.status("my-bot", "running")
 	for range 6 { // more than the crash-loop limit: these aren't crashes
+		before := p.app("my-bot").StartedAt
 		p.call("POST", "/api/apps/my-bot/action", map[string]string{"action": "restart"}, nil)
-		p.wait("restart", func() bool { return children() == 1 && p.app("my-bot").Status == "running" })
+		p.wait("restart", func() bool {
+			a := p.app("my-bot")
+			return a.StartedAt != before && a.Status == "running" && children() == 1
+		})
 	}
 	if a := p.app("my-bot"); a.Restarts != 0 {
 		t.Errorf("restarting by hand counted as %d automatic restarts", a.Restarts)
@@ -313,6 +323,39 @@ func TestQuickPresses(t *testing.T) {
 	wg.Wait()
 }
 
+// TestCtrlC presses it in an app's terminal at the moments when the app isn't
+// there to receive it.
+func TestCtrlC(t *testing.T) {
+	p := start(t)
+	// The first run leaves something behind that won't go when asked, which
+	// holds up the next start.
+	mark, ran := fmt.Sprintf("87%d", os.Getpid()), config.Dir()+"/ran"
+	p.call("POST", "/api/apps", map[string]any{"name": "app", "autorestart": "on-crash",
+		"cmd": "[ -e " + ran + " ] || { touch " + ran + "; (trap '' TERM; exec sleep " + mark + ") & }; exit 1"}, nil)
+	p.wait("window", func() bool { return p.app("app").HasWindow })
+	tm := p.terminal("app=app")
+	press := func(when, shown string) {
+		t.Helper()
+		seen := func(s string) int { return strings.Count(tm.screen.String(), s) }
+		stops := seen("stopped")
+		if !tm.until(func() bool { return seen(shown) > 0 }) {
+			t.Fatalf("never saw %q", shown)
+		}
+		tm.keys("\x03")
+		if !tm.until(func() bool { return seen("stopped") > stops }) {
+			t.Fatalf("%s, ctrl-c did nothing: %q", when, tm.screen.String())
+		}
+		p.status("app", "stopped")
+	}
+	press("while waiting to restart", "restarting in")
+	tm.screen.Reset()
+	go p.call("POST", "/api/apps/app/action", map[string]string{"action": "start"}, nil)
+	press("while starting", "$ [ -e")
+	if out, _ := exec.Command("pgrep", "-f", "^sleep "+mark).Output(); len(out) > 0 {
+		t.Errorf("left behind: %s", out)
+	}
+}
+
 func TestCrash(t *testing.T) {
 	p := start(t)
 	p.call("POST", "/api/apps", map[string]any{"name": "boom", "cmd": "echo last words; exit 3"}, nil)
@@ -367,11 +410,11 @@ func TestTerminal(t *testing.T) {
 	// tmux skips most of a burst, but the scrollback has to have it all.
 	tm.keys("seq 1 1000\r")
 	tm.shows("1000")
-	for try := 0; try < 20 && !strings.Contains(tm.history, "\r\n977"); try++ {
-		tm.history = ""
+	p.wait("scrollback", func() bool {
+		tm.synced = false // the answer may be empty, while seq hasn't started
 		tm.WriteJSON(termMsg{T: "history"})
-		tm.until(func() bool { return tm.history != "" })
-	}
+		return tm.until(func() bool { return tm.synced }) && strings.Contains(tm.history, "\r\n977")
+	})
 	for _, n := range []string{"\r\n1\r\n2\r\n", "\r\n500\r\n501\r\n"} {
 		if !strings.Contains(tm.history, n) {
 			t.Errorf("scrollback has a hole at %q", n)

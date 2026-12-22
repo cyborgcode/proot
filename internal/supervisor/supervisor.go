@@ -227,9 +227,10 @@ func (s *Supervisor) begin(id string, again bool) error {
 }
 
 // awaitRun waits until the wrapper has started something after what it was
-// doing in was. It returns false if the wrapper goes away or takes too long.
+// doing in was. It returns false if the wrapper goes away or takes longer
+// than it could need to clear up after the last run.
 func (s *Supervisor) awaitRun(was state.Live) bool {
-	for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
 		if rs, _ := state.ReadRunState(was.Run.ID); rs == nil || !rs.StartedAt.Equal(was.Run.StartedAt) {
 			return true
 		}
@@ -298,11 +299,11 @@ func newSecret() (string, error) {
 // launch opens a window with a fresh wrapper, replacing whatever is left of
 // the previous one.
 func (s *Supervisor) launch(app state.App, live state.Live, flags ...string) error {
-	if live.Run != nil && !live.Wrapper {
-		// Survivors of a dead tmux would run the app twice.
+	closeWindow(live)
+	if live.Run != nil {
+		// Anything that survived would run the app twice.
 		live.Run.Procs().Terminate(2 * time.Second)
 	}
-	closeWindow(live)
 	state.TakeRestart(app.ID)
 	// --dir pins the wrapper to the agent's state directory: the window
 	// inherits env from the tmux server, which may have been started by a

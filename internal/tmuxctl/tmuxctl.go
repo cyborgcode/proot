@@ -201,8 +201,8 @@ func Capture(paneID string, lines int) (string, error) {
 	return run("capture-pane", "-p", "-J", "-t", paneID, "-S", fmt.Sprintf("-%d", lines))
 }
 
-// LastLines returns the last line of text on each pane's screen, for all
-// panes in a single tmux call.
+// LastLines returns the last line of text on each pane's screen, whole even
+// if it wrapped, for all panes in a single tmux call.
 func LastLines(paneIDs []string) map[string]string {
 	var args []string
 	for i, id := range paneIDs {
@@ -214,7 +214,7 @@ func LastLines(paneIDs []string) map[string]string {
 		}
 		// Label by position: display-message would expand the % in an id.
 		args = append(args, "display-message", "-p", rec+strconv.Itoa(i)+sep, ";",
-			"capture-pane", "-p", "-t", id)
+			"capture-pane", "-p", "-J", "-t", id)
 	}
 	if len(args) == 0 {
 		return nil

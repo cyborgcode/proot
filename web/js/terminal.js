@@ -32,7 +32,7 @@ const HISTORY = 5000;
 class Term {
   /* where: "window=@5" or "app=id" */
   constructor(host, where, { onexit, focus } = {}) {
-    Object.assign(this, { host, where, onexit, alt: false, stale: false, tries: 0, wantFocus: focus });
+    Object.assign(this, { host, where, onexit, alt: false, stale: false, tries: 0, held: [], wantFocus: focus });
     this.box = h("div.term");
     this.note = h("div.termnote", { hidden: true });
     host.append(this.box, this.note);
@@ -85,6 +85,7 @@ class Term {
     if (this.closed || !this.t) return;
     const ws = this.ws = new WebSocket(wsURL(`/api/term?${this.where}&cols=${this.t.cols}&rows=${this.t.rows}&token=${token}`));
     ws.binaryType = "arraybuffer";
+    const size = this.t.cols + "x" + this.t.rows;
     let first = true;
     ws.onmessage = (e) => {
       if (typeof e.data === "string") {
@@ -93,7 +94,17 @@ class Term {
         if (m.t === "error") this.say(m.error);
         return;
       }
-      if (first) { first = false; this.tries = 0; this.t.reset(); this.say(); }
+      if (first) {
+        first = false;
+        this.tries = 0;
+        this.t.reset();
+        this.say();
+        ws.drawn = true;
+        // Catch up on what happened while it was connecting.
+        if (size !== this.t.cols + "x" + this.t.rows) this.control({ t: "resize", cols: this.t.cols, rows: this.t.rows });
+        const held = this.held.splice(0);
+        if (Date.now() - this.heldSince < 10000) held.forEach((d) => ws.send(d));
+      }
       const b = new Uint8Array(e.data);
       if (b[0] === 1) this.history(b[1] === 1, b.subarray(2));
       else { this.stale = true; this.t.write(b.subarray(1)); }
@@ -106,8 +117,13 @@ class Term {
     };
   }
 
+  /* What's typed before there's a screen is kept for it, but not for so
+   * long that nobody expects it anymore. */
   send(data) {
-    if (this.ws?.readyState === 1) this.ws.send(typeof data === "string" ? new TextEncoder().encode(data) : data);
+    if (typeof data === "string") data = new TextEncoder().encode(data);
+    if (this.ws?.drawn && this.ws.readyState === 1) return this.ws.send(data);
+    if (!this.held.length) this.heldSince = Date.now();
+    this.held.push(data);
   }
   control(m) { if (this.ws?.readyState === 1) this.ws.send(JSON.stringify(m)); }
 

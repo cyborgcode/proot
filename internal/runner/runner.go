@@ -89,7 +89,13 @@ func Main(id string, install bool) int {
 		for s := range sig {
 			switch s {
 			case syscall.SIGUSR1:
-				unix.Write(w.pokeW, []byte{1})
+				w.poke()
+			case syscall.SIGINT:
+				// The app has the terminal while it runs, so this Ctrl-C was
+				// pressed between two runs.
+				if !install {
+					w.stop()
+				}
 			case syscall.SIGHUP, syscall.SIGTERM:
 				// The window is going away: someone closed it, or the whole
 				// machine is shutting down. Take the app along, and note
@@ -277,11 +283,7 @@ func (w *wrapper) runChild(app state.App, phase, line string, restarts int) resu
 	}
 	// Whatever a killed app left behind would block the next start: its
 	// socket, or children that still hold its port.
-	w.signalRun(func(r procstat.Run) {
-		if syscall.Kill(-r.Root, 0) == nil {
-			r.Terminate(3 * time.Second)
-		}
-	})
+	w.signalRun(func(r procstat.Run) { r.Terminate(2 * time.Second) })
 	os.Remove(config.SockFile(app.ID))
 
 	cmd := exec.Command("sh", "-c", line)
@@ -349,6 +351,15 @@ func (w *wrapper) reclaimTerminal() {
 	term.Restore(fd, w.tty)
 	signal.Reset(syscall.SIGTTOU)
 	fmt.Print("\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?1l\x1b>\x1b[?25h\x1b[0m")
+}
+
+// stop does what the agent does when someone presses Stop. Flag first, look
+// second: a run that is just beginning can't be missed.
+func (w *wrapper) stop() {
+	state.SetStopped(w.id, true)
+	state.TakeRestart(w.id)
+	go w.signalRun(func(r procstat.Run) { r.Terminate(5 * time.Second) })
+	w.poke() // it may be waiting to restart
 }
 
 // signalRun reaches everything the last run started, even what outlived it.
@@ -455,9 +466,15 @@ func (w *wrapper) waitKey(timeout time.Duration) bool {
 			return true
 		case 'q', 'Q':
 			return false
+		case 3: // Ctrl-C calls off the restart too
+			if !deadline.IsZero() {
+				state.SetStopped(w.id, true)
+			}
 		}
 	}
 }
+
+func (w *wrapper) poke() { unix.Write(w.pokeW, []byte{1}) }
 
 func (w *wrapper) drainPokes() {
 	var b [16]byte
