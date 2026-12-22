@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
@@ -214,6 +215,33 @@ func TestSocketAndPassword(t *testing.T) {
 	up.Close()
 	if Ready(context.Background(), app) {
 		t.Error("closed app reported as ready")
+	}
+}
+
+// TestCaching: somebody who edits their page wants to see the new version.
+func TestCaching(t *testing.T) {
+	f := setup(t)
+	send := http.Header{}
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { maps.Copy(w.Header(), send) }))
+	defer up.Close()
+	base := f.publish(state.App{ID: "c", Name: "C", Cmd: "x", Web: up.URL})
+	const day = "Mon, 07 Dec 2026 10:00:00 GMT"
+	for _, c := range []struct {
+		name string
+		send http.Header
+		want string
+	}{
+		{"only a date", http.Header{"Last-Modified": {day}}, "no-cache"},
+		{"app decides", http.Header{"Last-Modified": {day}, "Cache-Control": {"max-age=60"}}, "max-age=60"},
+		{"app decides, the old way", http.Header{"Last-Modified": {day}, "Expires": {day}}, ""},
+		{"nothing to guess from", http.Header{}, ""},
+	} {
+		send = c.send
+		r := f.enter(browser(), base, "c", "/")
+		r.Body.Close()
+		if got := r.Header.Get("Cache-Control"); got != c.want {
+			t.Errorf("%s: Cache-Control %q, want %q", c.name, got, c.want)
+		}
 	}
 }
 

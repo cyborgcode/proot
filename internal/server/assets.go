@@ -60,6 +60,9 @@ func newAssets(web fs.FS) (*assets, error) {
 	return a, nil
 }
 
+// version changes whenever the page does.
+func (a *assets) version() string { return a.files["index.html"].hash }
+
 func (a *assets) add(name string, body []byte) {
 	sum := sha256.Sum256(body)
 	ctype := mime.TypeByExtension(path.Ext(name))

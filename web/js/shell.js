@@ -22,7 +22,7 @@ const Shell = {
       const make = Views[kind];
       const about = make && (make.about ? make.about(id) : SYSTEM[kind]);
       if (!about) { this.home({ push: false }); return null; }
-      w = { key, id, about, el: h("div.win.win-" + kind, { role: "region", "aria-label": about.name }) };
+      w = { key, id, make, about, el: h("div.win.win-" + kind, { role: "region", "aria-label": about.name }) };
       w.slot = h("div.slot", { hidden: true }, w.el);
       $("#stage").append(w.slot);
       w.view = make(w) || {};
@@ -39,7 +39,6 @@ const Shell = {
     this.grow(w, from);
     w.view.show?.();
     if (push) this.address("#/" + key);
-    document.title = w.about.name + " · phoned";
     return w;
   },
 
@@ -83,6 +82,26 @@ const Shell = {
     this.bar();
   },
 
+  /* Apps can be edited while their window is open. */
+  edited() {
+    for (const w of [...this.wins]) {
+      const was = w.about, now = w.make.about?.(w.id);
+      if (!now) continue; // built in, or removed: then its view closes it
+      w.about = now;
+      const other = (...keys) => keys.some((k) => (was[k] || "") !== (now[k] || ""));
+      if (other("kind", "web", "path")) {
+        // It opens with something else now. The view starts the app, so
+        // leave that to the next tap if it isn't running.
+        if (w !== this.active || !isUp(now)) { this.close(w); continue; }
+        w.view.close?.();
+        w.el.replaceChildren();
+        w.view = w.make(w) || {};
+        w.view.show?.();
+      }
+      if (other("name", "icon", "color")) this.bar();
+    }
+  },
+
   /* Zoom out of the icon that was tapped. */
   grow(w, from) {
     if (!from || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
@@ -99,6 +118,7 @@ const Shell = {
   bar() {
     const w = this.active;
     if (!w) return;
+    document.title = w.about.name + " · phoned";
     // With room to spare, the bar doubles as a taskbar.
     const others = [...this.wins].sort((a, b) => a.key < b.key ? -1 : 1).map((x) =>
       h("button.task" + (x === w ? ".on" : ""), { title: x.about.name, "aria-label": x.about.name, onclick: () => this.open(x.key) }, tile(x.about)));
@@ -194,6 +214,8 @@ const Shell = {
     if (key) this.open(key, { push: false }); else this.home({ push: false });
   },
 };
+
+on("apps", () => Shell.edited());
 
 function closeLayers() {
   while (layers.length) layers.at(-1).close();

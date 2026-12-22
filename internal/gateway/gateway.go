@@ -426,6 +426,12 @@ func rewriteResponse(resp *http.Response, upstream string) {
 		h.Add("Content-Security-Policy", fmt.Sprintf("frame-ancestors 'self' http://%s:* https://%s:*", host, host))
 	}
 	h.Del("Strict-Transport-Security") // would apply to every port of this host
+	// Simple servers send a file's date but don't say how long it may be
+	// kept. Then browsers guess, and show the old version for hours after
+	// somebody edited it. Make them ask.
+	if h.Get("Last-Modified") != "" && h.Get("Cache-Control") == "" && h.Get("Expires") == "" {
+		h.Set("Cache-Control", "no-cache")
+	}
 	if cookies := h["Set-Cookie"]; len(cookies) > 0 {
 		kept := cookies[:0]
 		for _, c := range cookies {

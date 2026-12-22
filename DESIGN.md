@@ -125,6 +125,9 @@ cookie that is valid for that app only. phoned removes its own cookies before pa
 Apps are told that they're visited locally (`Host: localhost`, and `Origin` and `Referer` to match), since many refuse
 anything else.
 
+Simple servers send a file's date without saying how long it may be kept. Browsers then show the old version for a while
+after somebody edited it, so phoned makes them ask each time.
+
 On a phone every app can connect to 127.0.0.1. That's why the store's apps use a Unix socket in a private folder, or a
 random password that phoned enters by itself.
 
@@ -162,6 +165,8 @@ Plain JavaScript and CSS, without a framework and without a build step, built in
   under a name with their checksum, so a second visit is one small request.
 - **Windows stay alive.** Switching away from an app hides its window. The six most recently used stay open.
 - **Every window has an address,** so Back, reloading and bookmarks work.
+- **It keeps up.** After an update of phoned, open pages reload themselves. After an app was edited, its open window
+  shows what it opens now.
 - **The phone's keyboard** covers a page instead of shrinking it. Everything is inside one box that follows the visible
   part of the screen, so the terminal's extra keys sit right above the keyboard.
 

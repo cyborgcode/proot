@@ -727,6 +727,30 @@ func TestAuthAndValidation(t *testing.T) {
 }
 
 // New apps go to the end of the home screen, whatever they're called.
+// TestPageVersion: the page reloads itself when this isn't its version.
+func TestPageVersion(t *testing.T) {
+	p := start(t)
+	ws, _, err := websocket.DefaultDialer.Dial(strings.Replace(p.url, "http", "ws", 1)+"/api/events?token="+p.s.token, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	var state struct{ T, Page string }
+	for state.T != "state" {
+		if err := ws.ReadJSON(&state); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r, err := http.Get(p.url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Body.Close()
+	if tag := strings.Trim(r.Header.Get("ETag"), `"`); tag == "" || state.Page != tag {
+		t.Errorf("the server says its page is %q, but serves %q", state.Page, tag)
+	}
+}
+
 func TestHomeOrder(t *testing.T) {
 	p := start(t)
 	for _, n := range []string{"zebra", "mango", "apple"} {
