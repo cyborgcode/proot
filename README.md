@@ -7,7 +7,7 @@ terminal — from any browser, phone or PC.
 
 > *phoned* — your phone, daemonized.
 
-**[▶ Try the live demo](https://cyb0rgcode.github.io/proot/)** — the real UI running
+**[▶ Try the live demo](https://cyborgcode.github.io/proot/)** — the real UI running
 against a simulated agent in your browser. Every button works (restart apps, adopt
 windows, open terminals, revive "killed" apps); nothing is real, nothing to install.
 Best viewed on a phone.
@@ -66,14 +66,14 @@ phoned marries the two, and adds the one thing nothing else can tell you:
 One line — downloads a prebuilt static binary (arm64 / amd64 / armv7), no build tools needed:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Cyb0rgCode/proot/claude/brainstorm-idea-rw7rba/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/cyborgcode/proot/claude/brainstorm-idea-rw7rba/install.sh | sh
 phoned serve
 ```
 
 Or build from source (needs `go` ≥ 1.25 and `tmux`):
 
 ```sh
-git clone https://github.com/Cyb0rgCode/proot phoned && cd phoned
+git clone https://github.com/cyborgcode/proot phoned && cd phoned
 go build -o phoned . && ./phoned serve
 ```
 

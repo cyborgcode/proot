@@ -14,7 +14,7 @@ body { color: var(--fg); font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Ro
 .i { width: 24px; height: 24px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .offscreen { position: fixed; top: -200px; }
 
-#os { position: fixed; left: 0; right: 0; top: 0; height: var(--vh); transform: translateY(var(--vy)); overflow: hidden; background: var(--bg); display: flex; flex-direction: column; }
+#os { position: fixed; left: 0; right: 0; top: 0; height: var(--vh); transform: translateY(var(--vy)); overflow: hidden; overflow: clip; background: var(--bg); display: flex; flex-direction: column; }
 
 /* ---------- controls ---------- */
 button, .button { font: inherit; font-weight: 550; color: var(--fg); background: var(--panel2); border: 0; border-radius: 11px; padding: 9px 15px; min-height: 40px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; cursor: pointer; touch-action: manipulation; text-decoration: none; user-select: none; -webkit-user-select: none; }

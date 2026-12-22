@@ -382,6 +382,23 @@ func TestTerminal(t *testing.T) {
 	if !tm.shows("shared") {
 		t.Error("second viewer's typing isn't visible in the first")
 	}
+	// The window has one size: that of the viewer used last. Coming back to
+	// a viewer counts, even before anything is typed.
+	size := func(want string) {
+		t.Helper()
+		var got string
+		p.wait("window size "+want, func() bool {
+			out, _ := exec.Command("tmux", "display-message", "-p", "-t", win.ID, "#{window_width}x#{window_height}").Output()
+			got = strings.TrimSpace(string(out))
+			return got == want
+		})
+	}
+	tm.WriteJSON(termMsg{T: "resize", Cols: 45, Rows: 20})
+	size("45x20")
+	other.WriteJSON(termMsg{T: "resize", Cols: 120, Rows: 40})
+	size("120x40")
+	tm.WriteJSON(termMsg{T: "resize", Cols: 45, Rows: 20})
+	size("45x20")
 	tm.Close()
 	other.Close()
 	p.wait("views to be cleaned up", func() bool {

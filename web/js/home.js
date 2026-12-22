@@ -185,19 +185,23 @@ const Home = {
   icon(a) {
     const b = h("button.app", { "data-id": a.id }, h("span.face"), h("span.name"));
     const app = () => S.app(b.dataset.id);
+    // held: the menu came up by holding, so lifting the finger isn't a tap.
     let hold = 0, held = false, x = 0, y = 0;
+    const options = () => { if (!layers.length && !this.editing) appMenu(b.querySelector(".tile"), app()); };
     b.addEventListener("pointerdown", (e) => {
+      held = false;
       if (e.button) return;
-      held = false; x = e.clientX; y = e.clientY;
+      x = e.clientX; y = e.clientY;
       if (this.editing) return this.grab(b, e);
-      hold = setTimeout(() => { held = true; navigator.vibrate?.(12); appMenu(b.querySelector(".tile"), app()); }, 430);
+      hold = setTimeout(() => { held = true; navigator.vibrate?.(12); options(); }, 430);
     });
     b.addEventListener("pointermove", (e) => { if (Math.hypot(e.clientX - x, e.clientY - y) > 9) clearTimeout(hold); });
     for (const end of ["pointerup", "pointercancel", "pointerleave"]) b.addEventListener(end, () => clearTimeout(hold));
     b.addEventListener("contextmenu", (e) => {
       e.preventDefault();
       clearTimeout(hold);
-      if (!held && !this.editing) { held = true; appMenu(b.querySelector(".tile"), app()); }
+      held ||= e.pointerType === "touch";
+      options();
     });
     b.addEventListener("click", (e) => {
       if (held) { held = false; return; }

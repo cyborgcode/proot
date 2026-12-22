@@ -18,8 +18,9 @@ import (
 )
 
 type View struct {
-	pty *os.File
-	cmd *exec.Cmd
+	pty  *os.File
+	cmd  *exec.Cmd
+	size pty.Winsize
 }
 
 // Open shows windowID on a new terminal of the given size.
@@ -29,18 +30,27 @@ func Open(windowID string, cols, rows int) (*View, error) {
 		return nil, err
 	}
 	cmd := tmuxctl.AttachCommand(windowID, hex.EncodeToString(b), cols, rows)
-	f, err := pty.StartWithSize(cmd, &pty.Winsize{Cols: uint16(cols), Rows: uint16(rows)})
+	size := pty.Winsize{Cols: uint16(cols), Rows: uint16(rows)}
+	f, err := pty.StartWithSize(cmd, &size)
 	if err != nil {
 		return nil, err
 	}
-	return &View{pty: f, cmd: cmd}, nil
+	return &View{pty: f, cmd: cmd, size: size}, nil
 }
 
 func (v *View) Read(p []byte) (int, error)  { return v.pty.Read(p) }
 func (v *View) Write(p []byte) (int, error) { return v.pty.Write(p) }
 
+// Resize sets the terminal's size. A window has only one size, and tmux gives
+// it to the viewer that did something last; asking for the size a view
+// already has makes it that one.
 func (v *View) Resize(cols, rows int) error {
-	return pty.Setsize(v.pty, &pty.Winsize{Cols: uint16(cols), Rows: uint16(rows)})
+	size := pty.Winsize{Cols: uint16(cols), Rows: uint16(rows)}
+	if size == v.size { // the kernel only tells tmux about changes
+		return v.cmd.Process.Signal(syscall.SIGWINCH)
+	}
+	v.size = size
+	return pty.Setsize(v.pty, &size)
 }
 
 // Close hangs up the tmux client, which takes its session with it. The

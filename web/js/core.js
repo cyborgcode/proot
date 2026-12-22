@@ -195,6 +195,7 @@ const Live = {
     if (ws) { ws.onclose = null; ws.close(); }
     this.set(false);
     this.connect();
+    emit("drop"); // other connections are likely gone too
   },
   set(live) {
     if (S.live === live) return;
@@ -249,7 +250,21 @@ function layer(el, { onclose, scrim = true } = {}) {
     },
     before: document.activeElement,
   };
-  wrap.addEventListener("pointerdown", (e) => { if (e.target === wrap) { e.preventDefault(); l.close(); } });
+  // Only a tap that both starts and ends on the layer counts. Closing as the
+  // finger lands would have it lift from what is behind, and open that; and a
+  // finger already down (holding an icon brings up its menu) mustn't press
+  // whatever appears under it.
+  let began = null;
+  wrap.addEventListener("pointerdown", (e) => {
+    began = e.target;
+    if (began !== wrap) return;
+    e.preventDefault();
+    if (e.button && !scrim) l.close(); // right-clicking the next icon is fine
+  });
+  wrap.addEventListener("click", (e) => {
+    if (e.detail && !began) { e.stopPropagation(); e.preventDefault(); }
+    else if (e.target === wrap && began === wrap) l.close();
+  }, true);
   layers.push(l);
   $("#overlay").append(wrap);
   return l;
@@ -289,7 +304,8 @@ function menu(at, items, head) {
       : h("hr")));
   const l = layer(list, { scrim: false });
   const r = at.getBoundingClientRect ? at.getBoundingClientRect() : { left: at.x, right: at.x, top: at.y, bottom: at.y };
-  const os = $("#os").getBoundingClientRect(), m = list.getBoundingClientRect(), gap = 8;
+  const os = $("#os").getBoundingClientRect(), gap = 8;
+  const m = { width: list.offsetWidth, height: list.offsetHeight }; // not its rectangle: it's still growing
   let x = Math.min(Math.max((r.left + r.right) / 2 - m.width / 2, os.left + gap), os.right - m.width - gap);
   let y = r.bottom + gap + m.height <= os.bottom - gap ? r.bottom + gap : r.top - gap - m.height;
   y = Math.min(Math.max(y, os.top + gap), Math.max(os.top + gap, os.bottom - m.height - gap));

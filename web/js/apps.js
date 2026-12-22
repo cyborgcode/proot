@@ -251,7 +251,7 @@ Views.settings = (win) => {
       full && row("Full screen", "Hides the browser's own bars. Or add phoned to your home screen from the browser's menu.", full)),
     group("Connection",
       h("div.row", h("div.words", h("b", "Your server"), link)),
-      h("div.row", h("div.words", h("b", "phoned"), about), h("a.button", { href: "https://github.com/Cyb0rgCode/proot", target: "_blank", rel: "noreferrer" }, "Project page")),
+      h("div.row", h("div.words", h("b", "phoned"), about), h("a.button", { href: "https://github.com/cyborgcode/proot", target: "_blank", rel: "noreferrer" }, "Project page")),
       row("Sign out", "Forgets the token on this device only.", h("button.danger", { onclick: async () => {
         if (await ask({ title: "Sign out of this device?", text: "You'll need the link or token from your server to get back in. Your apps keep running.", yes: "Sign out", danger: true })) { saved.set("token", null); saved.set("state", null); location.hash = ""; location.reload(); }
       } }, icon("signout"), "Sign out"))));
@@ -281,7 +281,7 @@ async function editApp(a, { window: w } = {}) {
   let color = full.color || "", kind = full.kind;
 
   const preview = h("span"), name = f("name", { required: true, placeholder: "My bot", maxlength: 80 });
-  const glyph = f("icon", { placeholder: "🤖", maxlength: 16, "aria-label": "Icon: an emoji or a letter" });
+  const glyph = f("icon", { placeholder: "Emoji", maxlength: 16, "aria-label": "Icon: an emoji or a letter" });
   const swatches = h("div.swatches", { role: "radiogroup", "aria-label": "Color" }, PALETTE.map((c) => h("button", { type: "button", role: "radio", "aria-label": c, style: { "--c": c }, onclick: () => { color = c; look(); } })));
   function look() {
     preview.replaceChildren(tile({ name: name.value || "?", icon: glyph.value.trim(), color: color || colorFor(name.value) }));

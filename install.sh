@@ -1,14 +1,14 @@
 #!/bin/sh
 # phoned installer — one line, no build tools needed:
 #
-#   curl -fsSL https://raw.githubusercontent.com/Cyb0rgCode/proot/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/cyborgcode/proot/main/install.sh | sh
 #
 # Downloads the latest prebuilt static binary for your architecture
 # (arm64 / amd64 / armv7) and installs it to ~/.local/bin. Falls back to
 # building from source if no release asset matches and Go is available.
 set -eu
 
-OWNER_REPO="Cyb0rgCode/proot"
+OWNER_REPO="cyborgcode/proot"
 BIN_DIR="${PHONED_BIN_DIR:-$HOME/.local/bin}"
 
 say() { printf '\033[1m[phoned]\033[0m %s\n' "$*"; }

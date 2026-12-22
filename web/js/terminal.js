@@ -32,12 +32,14 @@ const HISTORY = 5000;
 class Term {
   /* where: "window=@5" or "app=id" */
   constructor(host, where, { onexit, focus } = {}) {
-    Object.assign(this, { host, where, onexit, alt: false, stale: false, tries: 0, shown: false, wantFocus: focus });
+    Object.assign(this, { host, where, onexit, alt: false, stale: false, tries: 0, wantFocus: focus });
     this.box = h("div.term");
     this.note = h("div.termnote", { hidden: true });
     host.append(this.box, this.note);
     this.ready = loadXterm().then(() => this.build(), (e) => this.say(e.message));
+    Term.all.add(this);
   }
+  static all = new Set();
 
   say(text, ...more) {
     this.note.hidden = !text;
@@ -116,12 +118,13 @@ class Term {
     if (!cell?.width || !this.box.clientWidth || this.box.closest(".carded")) return;
     const cols = Math.max(10, Math.floor((this.box.clientWidth - 2 * PAD) / cell.width));
     const rows = Math.max(3, Math.floor((this.box.clientHeight - PAD) / cell.height));
-    if (cols === t.cols && rows === t.rows) return;
+    if (cols === t.cols && rows === t.rows) return false;
     t.resize(cols, rows);
     this.stale = true;
     // The keyboard slides in over several frames; tell tmux once.
     clearTimeout(this.sizer);
     this.sizer = setTimeout(() => this.control({ t: "resize", cols: t.cols, rows: t.rows }), this.ws?.readyState === 1 ? 60 : 0);
+    return true;
   }
   zoom(by) {
     const size = Math.min(24, Math.max(8, this.t.options.fontSize + by));
@@ -289,10 +292,28 @@ class Term {
     }
   }
 
-  show() { this.shown = true; this.ready.then(() => { this.fit(); if (!this.closed && !this.ended && this.ws?.readyState > 1) this.connect(); }); }
+  /* Also when coming back to the page. A window has one size, which tmux
+   * gives to the device that used it last: looking at it counts as using it.
+   * And if the connection died while the phone slept, this finds out. */
+  show() {
+    this.ready.then(() => {
+      if (!this.t || this.closed || this.ended) return;
+      const changed = this.fit();
+      if (this.ws?.readyState > 1) this.connect();
+      else if (!changed) this.control({ t: "resize", cols: this.t.cols, rows: this.t.rows });
+    });
+  }
+  /* The network went away without either end being told. */
+  redial() {
+    const old = this.ws;
+    if (!old || old.readyState > 1 || this.closed || this.ended) return;
+    this.connect();
+    old.close();
+  }
   focus() { this.ready.then(() => this.t?.focus()); }
   close() {
     this.closed = true;
+    Term.all.delete(this);
     clearTimeout(this.timer);
     this.watch?.disconnect();
     this.ws?.close();
@@ -302,6 +323,12 @@ class Term {
   }
 }
 const PAD = 6;
+{
+  const back = () => { if (!document.hidden) for (const t of Term.all) if (t.box.clientWidth) t.show(); };
+  document.addEventListener("visibilitychange", back);
+  addEventListener("focus", back);
+  on("drop", () => Term.all.forEach((t) => t.redial()));
+}
 
 /* ---------- the keys phones don't have ----------
  * Two rows that fit any phone without scrolling. Ctrl and shift apply to

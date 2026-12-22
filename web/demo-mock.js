@@ -211,7 +211,7 @@ const css = document.createElement("style");
 css.textContent = "#os{top:32px;height:calc(var(--vh) - 32px)}#demo{position:fixed;inset:0 0 auto;height:32px;z-index:99;background:#e9ecf4;color:#151a29;font-size:13.5px;display:flex;gap:6px;align-items:center;justify-content:center;white-space:nowrap}#demo a{color:#1d4fc4;font-weight:600}.typing #demo{display:none}.typing #os{top:0;height:var(--vh)}";
 const bar = document.createElement("div");
 bar.id = "demo";
-bar.innerHTML = 'Demo with a pretend server. <a href="https://github.com/Cyb0rgCode/proot">Get phoned</a>';
+bar.innerHTML = 'Demo with a pretend server. <a href="https://github.com/cyborgcode/proot">Get phoned</a>';
 document.head.append(css);
 document.body.append(bar);
 })();
