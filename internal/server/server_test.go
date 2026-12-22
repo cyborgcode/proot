@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -493,5 +494,36 @@ func TestHomeOrder(t *testing.T) {
 	p.call("GET", "/api/settings", nil, &st)
 	if got := strings.Join(st.Home, " "); got != "zebra mango apple" {
 		t.Errorf("order: %s", got)
+	}
+}
+
+func TestWelcome(t *testing.T) {
+	p := start(t)
+	say := func(ip string) string {
+		var b strings.Builder
+		p.s.welcome(&b, &net.TCPAddr{IP: net.ParseIP(ip), Port: 8689})
+		return b.String()
+	}
+	link := "/#t=" + p.s.token
+	if s := say("127.0.0.1"); !strings.Contains(s, "http://127.0.0.1:8689"+link) || !strings.Contains(s, "--listen 0.0.0.0:8689") {
+		t.Error("only this machine:\n" + s)
+	}
+	if s := say("100.64.1.2"); !strings.Contains(s, "http://100.64.1.2:8689"+link) || !strings.Contains(s, "█") {
+		t.Error("one address, with a code to scan:\n" + s)
+	}
+	for _, o := range reachable() {
+		if s := say("0.0.0.0"); !strings.Contains(s, "http://"+o.ip.String()+":8689"+link) || !strings.Contains(s, "http://127.0.0.1:8689"+link) {
+			t.Error("all addresses:\n" + s)
+		}
+	}
+	// A second copy on the same address says what's wrong.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	p.s.opt.Listen = ln.Addr().String()
+	if err := p.s.ListenAndServe(); err == nil || !strings.Contains(err.Error(), "another phoned") {
+		t.Error(err)
 	}
 }

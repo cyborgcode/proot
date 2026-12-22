@@ -1,5 +1,8 @@
 name: release
 
+# Pushing a tag like v0.5.0, or creating one with a release on GitHub, adds
+# the binaries to that release. The installer then prefers them.
+
 on:
   push:
     tags: ["v*"]
@@ -14,20 +17,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.25"
-      - name: Build static binaries
+          go-version: stable
+      - name: Test
         run: |
-          mkdir -p dist
-          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags "-s -w" -o dist/phoned-linux-arm64 .
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags "-s -w" -o dist/phoned-linux-amd64 .
-          CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -ldflags "-s -w" -o dist/phoned-linux-armv7 .
-          (cd dist && sha256sum phoned-linux-* > checksums.txt)
-      - name: Create release
-        uses: softprops/action-gh-release@v2
+          sudo apt-get install -y tmux
+          make vet test
+      - run: make cross
+      - uses: softprops/action-gh-release@v2
         with:
-          files: |
-            dist/phoned-linux-arm64
-            dist/phoned-linux-amd64
-            dist/phoned-linux-armv7
-            dist/checksums.txt
+          files: dist/*
           generate_release_notes: true

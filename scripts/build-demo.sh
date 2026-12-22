@@ -5,7 +5,7 @@ set -eu
 cd "$(dirname "$0")/.."
 out=${1:?where to put it}
 mkdir -p "$out"
-cp -r web/. "$out/"
+cp -R web/. "$out/"
 sed -i 's|<!-- demo -->|<script defer src="demo-mock.js"></script>|' "$out/index.html"
 grep -q demo-mock.js "$out/index.html"
 # The store shows the same apps as the real one.

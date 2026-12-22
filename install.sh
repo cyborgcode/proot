@@ -1,78 +1,117 @@
 #!/bin/sh
-# phoned installer — one line, no build tools needed:
+# Installs phoned, or updates it:
 #
-#   curl -fsSL https://raw.githubusercontent.com/cyborgcode/proot/main/install.sh | sh
+#   curl -fsSL https://cyborgcode.github.io/proot/install.sh | sh
 #
-# Downloads the latest prebuilt static binary for your architecture
-# (arm64 / amd64 / armv7) and installs it to ~/.local/bin. Falls back to
-# building from source if no release asset matches and Go is available.
+# Gets a ready-made binary: from the latest release if there is one,
+# otherwise the newest build that passed its tests, from the project's site.
+# Settings, all optional: PHONED_BIN_DIR (where to install), PHONED_REPO
+# (a fork, as owner/name) and PHONED_SITE (where else to look for binaries).
 set -eu
 
-OWNER_REPO="cyborgcode/proot"
-BIN_DIR="${PHONED_BIN_DIR:-$HOME/.local/bin}"
+say() { printf '\033[1;36m[phoned]\033[0m %s\n' "$*"; }
+die() { printf '\033[1;31m[phoned]\033[0m %s\n' "$*" >&2; exit 1; }
 
-say() { printf '\033[1m[phoned]\033[0m %s\n' "$*"; }
-die() { printf '\033[31m[phoned]\033[0m %s\n' "$*" >&2; exit 1; }
+# Everything happens in main, which is called on the last line, so a
+# download that stops halfway does nothing.
+main() {
+	repo=${PHONED_REPO:-cyborgcode/proot}
+	site=${PHONED_SITE:-https://${repo%%/*}.github.io/${repo#*/}}
+	command -v curl >/dev/null 2>&1 || die "Please install curl first."
 
-command -v curl >/dev/null 2>&1 || die "curl is required."
+	case "${PREFIX:-}" in
+	*com.termux*) [ -e /etc/os-release ] || in_termux ;;
+	esac
 
-# --- Termux guard: phoned runs INSIDE a distro, not in the Termux shell ---
-if [ -n "${TERMUX_VERSION:-}" ] || case "${PREFIX:-}" in *com.termux*) true;; *) false;; esac; then
-    say "You're in the Termux shell itself. phoned is designed to run INSIDE a"
-    say "proot-distro (where your apps and tmux live). Do this instead:"
-    say "    pkg install proot-distro"
-    say "    proot-distro install debian"
-    say "    proot-distro login debian"
-    say "then run this one-liner again inside the distro."
-    say ""
-    say "Also protect it from Android battery management:"
-    say "    termux-wake-lock"
-    say "    (and set Termux to 'Unrestricted' battery use in Android settings)"
-    exit 0
-fi
+	case "$(uname -m)" in
+	aarch64 | arm64) name=phoned-linux-arm64 ;;
+	x86_64 | amd64) name=phoned-linux-amd64 ;;
+	armv7* | armv8l) name=phoned-linux-armv7 ;;
+	*) name= ;;
+	esac
 
-command -v tmux >/dev/null 2>&1 || say "WARNING: tmux not found — install it (apt install tmux) before running phoned."
+	tmp=$(mktemp -d)
+	trap 'rm -rf "$tmp"' EXIT
+	get "https://github.com/$repo/releases/latest/download" || get "$site/bin" || build
+	need_tmux
 
-# --- pick architecture ------------------------------------------------------
-case "$(uname -m)" in
-    aarch64|arm64)  ARCH="arm64" ;;
-    x86_64|amd64)   ARCH="amd64" ;;
-    armv7l|armv8l)  ARCH="armv7" ;;
-    *)              ARCH="" ;;
-esac
+	# An update goes where the old one is; otherwise a folder in PATH.
+	old=$(command -v phoned || true)
+	if [ -n "${PHONED_BIN_DIR:-}" ]; then
+		dir=$PHONED_BIN_DIR
+	elif [ -n "$old" ] && [ -w "$(dirname "$old")" ]; then
+		dir=$(dirname "$old")
+	elif [ -x "$HOME/.local/bin/phoned" ] || [ ! -w /usr/local/bin ]; then
+		dir=$HOME/.local/bin
+	else
+		dir=/usr/local/bin
+	fi
+	mkdir -p "$dir"
+	was=$("$dir/phoned" version 2>/dev/null || true)
+	install -m 0755 "$tmp/phoned" "$dir/.phoned.new"
+	mv -f "$dir/.phoned.new" "$dir/phoned" # in one step, even while it runs
 
-TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
+	say "$("$dir/phoned" version) is installed in $dir"
+	case ":$PATH:" in
+	*":$dir:"*) ;;
+	*) say "Add it to your PATH:  export PATH=\"$dir:\$PATH\"" ;;
+	esac
+	if [ -n "$was" ]; then
+		say "If it's running, stop it with Ctrl-C and start it again. Your apps keep running."
+	fi
+	say "Start it:  phoned serve"
+	say "To open it from other devices too:  phoned serve --listen 0.0.0.0:8689"
+}
 
-fetched=""
-if [ -n "$ARCH" ]; then
-    URL="https://github.com/$OWNER_REPO/releases/latest/download/phoned-linux-$ARCH"
-    say "downloading latest release for linux-$ARCH..."
-    if curl -fsSL -o "$TMP/phoned" "$URL"; then
-        fetched=1
-    else
-        say "no release binary available yet — will try building from source."
-    fi
-fi
+in_termux() {
+	cat <<TEXT
+This is Termux itself. phoned runs inside a Linux system there, next to your
+apps. Set one up with these commands, one at a time:
 
-if [ -z "$fetched" ]; then
-    command -v go  >/dev/null 2>&1 || die "no prebuilt binary and Go not installed. Install Go >= 1.25, or wait for a release."
-    command -v git >/dev/null 2>&1 || die "git is required to build from source."
-    say "building from source..."
-    git clone --depth 1 "https://github.com/$OWNER_REPO" "$TMP/src" >/dev/null 2>&1 || die "git clone failed"
-    (cd "$TMP/src" && go build -ldflags "-s -w" -o "$TMP/phoned" .) || die "build failed"
-fi
+    pkg install -y proot-distro
+    proot-distro install debian
+    proot-distro login debian
 
-mkdir -p "$BIN_DIR"
-install -m 0755 "$TMP/phoned" "$BIN_DIR/phoned"
-say "installed to $BIN_DIR/phoned"
+and then, inside it:
 
-case ":$PATH:" in
-  *":$BIN_DIR:"*) ;;
-  *) say "NOTE: add $BIN_DIR to your PATH:  export PATH=\"\$PATH:$BIN_DIR\"" ;;
-esac
+    apt update && apt install -y curl
+    curl -fsSL $site/install.sh | sh
+TEXT
+	exit 0
+}
 
-say ""
-say "Start it with:   phoned serve"
-say "Then open the printed link (or scan the QR) from your phone or PC."
-say "For access from anywhere, put it behind Tailscale or an SSH tunnel."
+# get FOLDER_URL: the binary, checked against the checksum next to it.
+get() {
+	[ -n "$name" ] || return 1
+	curl -fsSL --connect-timeout 20 --retry 2 -o "$tmp/sums" "$1/checksums.txt" 2>/dev/null || return 1
+	say "Downloading $name"
+	curl -fL --connect-timeout 20 --retry 2 --progress-bar -o "$tmp/$name" "$1/$name" || return 1
+	(cd "$tmp" && grep " $name\$" sums | sha256sum -c - >/dev/null 2>&1) ||
+		die "The download is damaged. Please run this again."
+	mv "$tmp/$name" "$tmp/phoned"
+}
+
+# The last resort, for unusual processors and forks without binaries.
+build() {
+	command -v go >/dev/null 2>&1 ||
+		die "There's no ready-made phoned to download for $(uname -m). Install Go from https://go.dev/dl and run this again to build it."
+	say "Building from source"
+	mkdir "$tmp/src"
+	curl -fsSL --connect-timeout 20 "https://github.com/$repo/archive/HEAD.tar.gz" | tar -xzf - -C "$tmp/src" --strip-components=1
+	(cd "$tmp/src" && go build -ldflags "-s -w" -o "$tmp/phoned" .) </dev/null || die "Building it failed."
+}
+
+need_tmux() {
+	command -v tmux >/dev/null 2>&1 && return
+	if [ "$(id -u)" != 0 ] || ! command -v apt-get >/dev/null 2>&1; then
+		say "phoned needs tmux, which isn't installed yet. For example:  sudo apt install tmux"
+		return
+	fi
+	say "Installing tmux"
+	export DEBIAN_FRONTEND=noninteractive
+	{ apt-get install -y --no-install-recommends tmux ||
+		{ apt-get update && apt-get install -y --no-install-recommends tmux; }; } </dev/null >"$tmp/log" 2>&1 ||
+		{ tail -n 5 "$tmp/log" >&2; die "tmux couldn't be installed. Try:  apt update && apt install tmux"; }
+}
+
+main "$@"

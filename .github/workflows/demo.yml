@@ -1,12 +1,15 @@
-name: demo
+name: site
 
-# Publishes the web UI to GitHub Pages with a pretend server in front of it
-# (web/demo-mock.js), so anyone can try it without installing anything.
+# Publishes to GitHub Pages:
+#   /               the demo: the web UI with a pretend server in front of it
+#   /install.sh     the installer
+#   /bin/           ready-made binaries for the installer
+# Only builds that pass their tests get there.
 
 on:
   push:
     branches: ["main", "claude/brainstorm-idea-rw7rba"]
-    paths: ["web/**", "internal/catalog/apps/**", "scripts/build-demo.sh", ".github/workflows/demo.yml"]
+    paths-ignore: ["**.md", "docs/**", "LICENSE"]
   workflow_dispatch:
 
 permissions:
@@ -26,8 +29,19 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
-      - name: Build demo site
-        run: scripts/build-demo.sh _site
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - name: Test
+        run: |
+          sudo apt-get install -y tmux
+          make vet test
+      - name: Build
+        run: |
+          make cross
+          scripts/build-demo.sh _site
+          cp -R dist _site/bin
+          cp install.sh _site/
       - uses: actions/configure-pages@v5
         with:
           enablement: true

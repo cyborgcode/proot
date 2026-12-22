@@ -7,13 +7,18 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"net"
 	"net/http"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -113,9 +118,12 @@ func (s *Server) routes() http.Handler {
 	return mux
 }
 
-// ListenAndServe starts the server and prints connect instructions + QR.
+// ListenAndServe starts the server and prints how to reach it.
 func (s *Server) ListenAndServe() error {
 	ln, err := net.Listen("tcp", s.opt.Listen)
+	if errors.Is(err, syscall.EADDRINUSE) {
+		return fmt.Errorf("something is already listening on %s, most likely another phoned; stop that one first (Ctrl-C where it runs, your apps keep going)", s.opt.Listen)
+	}
 	if err != nil {
 		return err
 	}
@@ -124,7 +132,7 @@ func (s *Server) ListenAndServe() error {
 	go notify.New(s.sup.Store).Run()
 	go sched.New(s.sup.Store, s.sup).Run()
 
-	s.printWelcome(ln.Addr().(*net.TCPAddr))
+	s.welcome(os.Stdout, ln.Addr().(*net.TCPAddr))
 	srv := &http.Server{Handler: s.routes(), ReadHeaderTimeout: 20 * time.Second}
 	return srv.Serve(ln)
 }
@@ -139,49 +147,74 @@ func (s *Server) syncGateway() {
 	s.gate.Sync(apps)
 }
 
-func (s *Server) printWelcome(a *net.TCPAddr) {
-	urls := []string{}
-	if a.IP.IsUnspecified() {
-		urls = append(urls, fmt.Sprintf("http://127.0.0.1:%d/#t=%s", a.Port, s.token))
-		for _, ip := range lanIPs() {
-			urls = append(urls, fmt.Sprintf("http://%s:%d/#t=%s", ip, a.Port, s.token))
-		}
-	} else {
-		urls = append(urls, fmt.Sprintf("http://%s/#t=%s", a.String(), s.token))
+func (s *Server) welcome(w io.Writer, a *net.TCPAddr) {
+	url := func(ip net.IP) string {
+		return fmt.Sprintf("http://%s/#t=%s", net.JoinHostPort(ip.String(), strconv.Itoa(a.Port)), s.token)
 	}
-	last := urls[len(urls)-1]
-	fmt.Println()
-	fmt.Println("  phoned is up. Open on this machine:")
-	fmt.Println("    " + urls[0])
-	if !a.IP.IsLoopback() {
-		fmt.Println("  Or scan from another device that can reach this one:")
-		if last != urls[0] {
-			fmt.Println("    " + last)
-		}
-		if qr, err := qrcode.New(last, qrcode.Low); err == nil {
-			fmt.Println(qr.ToSmallString(false))
-		}
-	} else {
-		fmt.Println("  (only this machine can connect — to use it from elsewhere, pass")
-		fmt.Println("   --listen <tailscale-ip>:8689, or --listen 0.0.0.0:8689 for your network)")
+	here, others := a.IP, []reach(nil)
+	switch {
+	case a.IP.IsUnspecified():
+		here, others = net.IPv4(127, 0, 0, 1), reachable()
+	case !a.IP.IsLoopback():
+		others = []reach{{ip: a.IP}}
 	}
-	fmt.Printf("  Web apps open on ports %d-%d of the same address.\n", s.opt.AppPorts[0], s.opt.AppPorts[1])
-	fmt.Println("  Token file: " + config.TokenFile())
-	fmt.Println()
+	fmt.Fprintf(w, "\n  phoned %s is up. On this machine, open:\n    %s\n", s.opt.Version, url(here))
+	if len(others) > 0 {
+		fmt.Fprintln(w, "  From another device, open or scan:")
+		for _, o := range others {
+			fmt.Fprintln(w, "    "+url(o.ip)+o.note)
+		}
+		if qr, err := qrcode.New(url(others[0].ip), qrcode.Low); err == nil {
+			fmt.Fprintln(w, qr.ToSmallString(false))
+		}
+	} else if a.IP.IsLoopback() {
+		fmt.Fprintln(w, "  Only this machine can connect. For your other devices, start it with")
+		fmt.Fprintf(w, "    phoned serve --listen 0.0.0.0:%d\n", a.Port)
+	}
+	fmt.Fprintf(w, "  Web apps open on ports %d-%d of the same address.\n", s.opt.AppPorts[0], s.opt.AppPorts[1])
+	fmt.Fprintf(w, "  Whoever has that link controls this machine. The token is in %s\n\n", config.TokenFile())
 }
 
-func lanIPs() []string {
-	var out []string
+type reach struct {
+	ip   net.IP
+	note string
+}
+
+// reachable lists this machine's addresses, the most useful first: the one
+// on a Tailscale network, which works from anywhere, then the one that
+// leads to the local network.
+func reachable() (out []reach) {
+	add := func(ip net.IP, note string) {
+		known := slices.ContainsFunc(out, func(o reach) bool { return o.ip.Equal(ip) })
+		if ip = ip.To4(); ip != nil && !known && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() {
+			out = append(out, reach{ip, note})
+		}
+	}
+	// Which address would the kernel use to get there? Nothing is sent.
+	// Unlike listing the interfaces, every version of Android allows this.
+	from := func(there string) net.IP {
+		c, err := net.Dial("udp4", there)
+		if err != nil {
+			return nil
+		}
+		defer c.Close()
+		return c.LocalAddr().(*net.UDPAddr).IP
+	}
+	local := from("192.0.2.1:9")
+	if tail := from("100.100.100.100:53"); tail != nil && !tail.Equal(local) && tailnet.Contains(tail) {
+		add(tail, "  (Tailscale, from anywhere)")
+	}
+	add(local, "")
 	addrs, _ := net.InterfaceAddrs()
 	for _, a := range addrs {
-		ipn, ok := a.(*net.IPNet)
-		if !ok || ipn.IP.To4() == nil || ipn.IP.IsLoopback() {
-			continue
+		if n, ok := a.(*net.IPNet); ok {
+			add(n.IP, "")
 		}
-		out = append(out, ipn.IP.String())
 	}
 	return out
 }
+
+var tailnet = net.IPNet{IP: net.IPv4(100, 64, 0, 0).To4(), Mask: net.CIDRMask(10, 32)}
 
 // --- plumbing ---
 
