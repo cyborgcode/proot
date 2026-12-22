@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"bufio"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -194,5 +195,64 @@ func TestPath(t *testing.T) {
 	}
 	if got := run("/usr/bin:/bin"); got != "PATH=/usr/bin:/bin" {
 		t.Errorf("elsewhere: %s", got)
+	}
+}
+
+// Beeper's own tool chooses the port, and leaves its server running in the
+// background. The app has to use that port, and take over from that server.
+func TestBeeperStart(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("needs Node.js")
+	}
+	install, err := files.ReadFile("apps/beeper/install.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, script, _ := strings.Cut(string(install), "<<'START'\n")
+	script, _, found := strings.Cut(script, "\nSTART\n")
+	if !found {
+		t.Fatal("install.sh doesn't write start.sh anymore")
+	}
+	dir := t.TempDir()
+	data := filepath.Join(dir, "data")
+	for name, text := range map[string]string{
+		"targets/server.json": `{"port": 4567, "dataDir": "` + data + `"}`,
+		"bin/beeper-server":   "#!/bin/sh\necho \"$@\"\nexec sleep 60\n",
+	} {
+		os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755)
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// start runs start.sh until the server that it turns into says how it was started.
+	start := func(args ...string) (*exec.Cmd, string) {
+		cmd := exec.CommandContext(t.Context(), "sh", append([]string{"-c", script, "start.sh"}, args...)...)
+		cmd.Env = append(os.Environ(), "BEEPER_CLI_CONFIG_DIR="+dir)
+		out, err := cmd.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		last := ""
+		for lines := bufio.NewScanner(out); !strings.HasPrefix(last, "--") && lines.Scan(); {
+			last = lines.Text()
+		}
+		return cmd, last
+	}
+	first, got := start()
+	if want := "--host=127.0.0.1 --port=4567 --data-dir=" + data + " --server-env=production"; got != want {
+		t.Fatalf("started with %q, not %q", got, want)
+	}
+	second, _ := start()
+	if err := first.Wait(); err == nil || err.Error() != "signal: terminated" {
+		t.Errorf("the server that was there: %v", err)
+	}
+	if stop, _ := start("stop"); stop.Wait() != nil {
+		t.Error("stopping it failed")
+	}
+	if err := second.Wait(); err == nil || err.Error() != "signal: terminated" {
+		t.Errorf("the second server: %v", err)
 	}
 }

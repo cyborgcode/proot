@@ -1,14 +1,14 @@
 {
-  "name": "Beeper", "version": "0.6.9", "category": "Connect", "order": 110,
+  "name": "Beeper", "version": "0.6.9-2", "category": "Connect", "order": 110,
   "tagline": "All your chats, ready for an AI assistant",
-  "about": "Runs Beeper Server, which keeps your chat networks connected and offers them to AI tools on this machine at http://localhost:23373/v0/mcp.",
-  "experimental": "Signing in and running it haven't been tested yet, so tell us how it goes.",
+  "about": "Runs Beeper Server, which keeps your chat networks connected and offers them to AI tools on this machine. When it starts, it shows the address to give them.",
+  "experimental": "It has been tested with a stand-in for Beeper's server, not with a real account yet, so tell us how it goes.",
   "notes": [
     "The installer asks for your Beeper email and the code it sends you, then needs your OK on another device that's signed in to Beeper.",
-    "An assistant connected to it can read all your chats. Keep approval on for sending."
+    "An assistant also needs the accessToken from ~/.beeper/targets/server.json. With it, it can read all your chats. Keep approval on for sending."
   ],
-  "interactive": true, "size": "not measured yet", "homepage": "https://developers.beeper.com/desktop-api-reference/cli",
-  "keeps": "Your Beeper sign-in stays in ~/.beeper.",
+  "interactive": true, "size": "around 800 MB, not measured yet", "homepage": "https://developers.beeper.com/desktop-api-reference/cli",
+  "keeps": "Your Beeper sign-in and the server stay in ~/.beeper.",
   "icon": "chat", "color": "#5a4bd6", "kind": "service", "autorestart": "always",
-  "cmd": "export PATH=\"$APP_DIR/node_modules/.bin:$PATH\"; trap 'beeper targets stop server; exit 0' INT TERM; beeper targets start server || exit 1; echo 'Beeper Server is running.'; while curl -fsS -m 20 -o /dev/null http://127.0.0.1:23373/v1/info; do sleep 30 & wait $!; done; echo 'Beeper Server stopped answering.'; exit 1"
+  "cmd": "exec sh \"$APP_DIR/start.sh\""
 }
