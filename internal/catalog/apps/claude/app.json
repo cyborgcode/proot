@@ -1,0 +1,10 @@
+{
+  "name": "Claude Code", "version": "latest", "category": "Build", "order": 80,
+  "tagline": "An AI that works in your terminal",
+  "about": "Ask it to write code, fix a config, or look after this server. It runs here, so it can read and change files with your permission.",
+  "notes": ["Needs a Claude account or an API key; it signs you in the first time."],
+  "size": "310 MB", "homepage": "https://claude.com/claude-code",
+  "keeps": "Your projects and your Claude Code settings in ~/.claude stay.",
+  "icon": "spark", "color": "#c15f3c", "kind": "terminal",
+  "cmd": "exec \"$APP_DIR/node_modules/.bin/claude\""
+}

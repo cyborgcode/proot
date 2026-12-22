@@ -1,0 +1,11 @@
+{
+  "name": "VS Code", "version": "4.151.0", "category": "Build", "order": 50,
+  "tagline": "The full code editor, in your browser",
+  "about": "code-server runs Visual Studio Code on your server: extensions, Git, search and a built-in terminal, on the same project from any device.",
+  "notes": ["It's big, and needs about 1 GB of free memory to feel good.", "Over plain http, browsers limit previews and the clipboard."],
+  "size": "620 MB", "homepage": "https://github.com/coder/code-server",
+  "keeps": "Your projects stay. Extensions and editor settings are removed.",
+  "icon": "code", "color": "#3a63d8", "kind": "web", "autorestart": "on-crash",
+  "cmd": "exec \"$APP_DIR/code-server/bin/code-server\" --auth none --socket \"$APP_SOCK\" --socket-mode 600 --disable-telemetry --disable-update-check --disable-workspace-trust --user-data-dir \"$APP_DIR/data\" --extensions-dir \"$APP_DIR/extensions\" \"$HOME\"",
+  "web": "unix:$APP_SOCK"
+}

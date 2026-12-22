@@ -1,0 +1,345 @@
+/* apps.js — what opens in windows: apps' own pages, and the Store, Tasks
+ * and Settings apps. Also the form for adding and editing apps. */
+"use strict";
+
+/* ---------- an app's window ---------- */
+
+Views.app = (win) => {
+  const a = S.app(win.id);
+  if (a.kind === "web") return webView(win);
+  // Terminal programs: make sure it runs, then show its screen.
+  let term, gone = false;
+  attempt(() => api("POST", `/api/apps/${win.id}/open`)).then((ok) => {
+    if (gone) return;
+    if (!ok) return Shell.close(win);
+    term = appTerminal(win, { focus: a.kind === "terminal", onexit: () => Shell.close(win) });
+    if (Shell.active === win) term.show();
+  });
+  return {
+    show: () => term?.show(),
+    close: () => { gone = true; term?.close(); },
+    menu: () => [...(term ? termMenu(term) : []), null, ...appItems(S.app(win.id), { log: true })],
+  };
+};
+Views.app.about = (id) => S.app(id);
+
+/* A web app: started if needed, then shown in a frame of its own. */
+function webView(win) {
+  const cover = h("div.cover"), app = () => S.app(win.id);
+  let frame, run = "", turn = 0;
+  win.el.append(cover);
+
+  function say(title, text, ...buttons) {
+    const a = app() || win.about;
+    cover.hidden = false;
+    cover.replaceChildren(tile(a), h("h2", title), text && h("p", text), buttons.length && h("div.row", buttons));
+  }
+  const output = () => app()?.has_window && h("button.quiet", { onclick: () => Shell.open("log/" + win.id) }, icon("terminal"), "Show output");
+  const again = (label) => h("button.primary", { onclick: load }, label);
+
+  async function load() {
+    const me = ++turn, a = app();
+    if (!a) return;
+    say(isUp(a) ? "Opening " + a.name : "Starting " + a.name);
+    cover.classList.add("busy");
+    let r, err;
+    try { r = await api("POST", `/api/apps/${win.id}/open`); } catch (e) { err = e; }
+    if (me !== turn) return;
+    cover.classList.remove("busy");
+    if (err) return say("It didn't start", err.message, again("Try again"), output());
+    if (!r.ready) return say(isUp(app()) ? "Still starting" : a.name + " stopped",
+      isUp(app()) ? "It's taking longer than usual. The first start often does." : "It ended before its page was ready. Its output usually says why.", again("Try again"), output());
+    const base = `${location.protocol}//${location.hostname}:${r.port}`;
+    const url = r.url || `${base}/__phoned/enter?k=${r.ticket}&to=${encodeURIComponent(a.path || "/")}`;
+    if (!r.url && !(await reachable(base))) {
+      if (me !== turn) return;
+      return say("This address is blocked", location.protocol === "https:"
+        ? `Web apps open on port ${r.port}, without https, which this secure page isn't allowed to show. Use phoned's plain http address over your private network.`
+        : `${a.name} is running, but port ${r.port} can't be reached from here. If you use an SSH tunnel or a firewall, let ports ${r.port} and up through as well.`, again("Try again"));
+    }
+    if (me !== turn) return;
+    run = app()?.started_at;
+    frame?.remove();
+    frame = h("iframe", { title: a.name, src: url, allowfullscreen: true, allow: "clipboard-read; clipboard-write; fullscreen; autoplay; encrypted-media; picture-in-picture" });
+    frame.addEventListener("load", () => { cover.hidden = true; });
+    win.el.append(frame);
+  }
+  const off = on("apps", () => {
+    const a = app();
+    if (!a) return Shell.close(win);
+    if (!run || a.started_at === run && isUp(a)) return;
+    if (isUp(a)) { run = ""; return load(); } // it was restarted
+    turn++;
+    run = "";
+    say(isDown(a) ? a.name + " crashed" : a.name + " isn't running", describe(a) + ".", again("Start"), output());
+  });
+  const a = app();
+  if (a.status === "crashloop") say(a.name + " crashed", describe(a) + ".", again("Start again"), a.has_crash_log && h("button.quiet", { onclick: () => whyItFailed(app()) }, icon("alert"), "What happened?"));
+  else load();
+  return {
+    close: () => { turn++; off(); },
+    menu: () => [
+      ["restart", "Reload page", load],
+      ["open", "Open in new tab", newTab], null,
+      ...appItems(app()),
+    ],
+  };
+  async function newTab() {
+    const tab = window.open("about:blank"); // now, while the tap still counts
+    const r = await attempt(() => api("POST", `/api/apps/${win.id}/open`));
+    if (!r?.ready || !tab) return tab?.close();
+    tab.opener = null;
+    tab.location = r.url || `http://${location.hostname}:${r.port}/__phoned/enter?k=${r.ticket}&to=${encodeURIComponent(app().path || "/")}`;
+  }
+}
+async function reachable(base) {
+  if (location.protocol === "https:") return false;
+  try { return (await fetch(base + "/__phoned/ping", { signal: AbortSignal.timeout(6000) })).ok; } catch { return false; }
+}
+
+/* ---------- page scaffolding ---------- */
+
+function page(win, title, ...actions) {
+  const body = h("div.content");
+  win.el.append(h("div.scroll", h("header.top", h("h1", title), actions), body));
+  return body;
+}
+const group = (title, ...rows) => h("section.group", title && h("h2", title), h("div.rows", rows));
+
+/* ---------- Store ---------- */
+
+let storeAsk;
+function store() {
+  return storeAsk ||= api("GET", "/api/store").then((r) => (S.store = r.apps), (e) => { storeAsk = null; throw e; });
+}
+const installed = (e) => S.apps.find((a) => a.catalog === e.id);
+
+/* The button that moves an app through its life in the store. */
+function getButton(e) {
+  const a = installed(e);
+  const b = (label, cls, fn) => h("button.get" + cls, { onclick: (ev) => { ev.stopPropagation(); fn(); }, "aria-label": `${label} ${e.name}` }, label);
+  if (!a || a.status === "not-installed") return b("Get", "", () => install(e.id));
+  if (a.status === "installing") return b("Installing", ".busy", () => Shell.open("log/" + a.id));
+  if (a.status === "install-failed") return b("Retry", ".bad", () => install(e.id));
+  if (a.update) return b("Update", ".primary", () => install(e.id));
+  return b("Open", ".primary", () => launch(a));
+}
+
+Views.store = (win) => {
+  let query = "", failed = "";
+  const search = h("label.search", icon("search"), h("input", { type: "search", placeholder: "Search", "aria-label": "Search the store", oninput: (e) => { query = e.target.value.trim().toLowerCase(); draw(); } }));
+  const body = page(win, "Store", search);
+  function draw() {
+    if (failed) return body.replaceChildren(h("p.blank", failed));
+    if (!S.store) return body.replaceChildren(h("p.blank", "Loading"));
+    const hit = S.store.filter((e) => !query || [e.name, e.tagline, e.about, e.category].join(" ").toLowerCase().includes(query));
+    const cats = [...new Set(hit.map((e) => e.category))];
+    body.replaceChildren(
+      ...(hit.length ? [] : [h("p.blank", `Nothing here matches “${query}”. You can still add any program yourself.`)]),
+      ...cats.map((c) => group(c, hit.filter((e) => e.category === c).map((e) =>
+        h("div.row.tap", { onclick: () => detail(e) }, tile(e), h("button.words", { "aria-label": "About " + e.name }, h("b", e.name), h("small", e.tagline)), getButton(e))))),
+      group("Your own", h("div.row.tap", { onclick: () => editApp() }, tile({ name: "+", icon: "plus", color: "#39445c" }),
+        h("button.words", h("b", "Add your own app"), h("small", "A bot, a script, a server: anything you can start with a command")), icon("next"))));
+  }
+  function detail(e) {
+    const l = sheet({ title: e.name, sub: e.tagline, body: h("div.detail",
+      e.experimental && h("p.callout", icon("alert"), h("span", h("b", "Experimental. "), e.experimental)),
+      h("p", e.about),
+      e.notes && h("ul", e.notes.map((n) => h("li", n))),
+      h("dl", h("dt", "Takes up"), h("dd", e.size), h("dt", "Version"), h("dd", e.version),
+        h("dt", "Website"), h("dd", h("a", { href: e.homepage, target: "_blank", rel: "noreferrer" }, new URL(e.homepage).hostname)))),
+      foot: getButton(e) });
+    l.el.querySelector("footer .get").addEventListener("click", () => l.close());
+  }
+  const offs = [on("apps", draw)];
+  draw();
+  store().then(draw, (e) => { failed = e.message; draw(); });
+  return { show: draw, close: () => offs.forEach((f) => f()) };
+};
+
+/* ---------- Tasks ---------- */
+
+Views.tasks = (win) => {
+  const body = page(win, "Tasks");
+  const meters = h("div.gauges"), up = h("div.rows"), down = h("div.rows"), wins = h("div.rows");
+  const sections = [h("section.group", h("h2", "Running"), up), h("section.group", h("h2", "Not running"), down), h("section.group", h("h2", "Open terminals"), wins)];
+  body.append(meters, ...sections);
+
+  const row = () => {
+    const el = h("div.row.tap", h("span"), h("button.words", h("b"), h("small")), h("span.nums", h("b"), h("small")), h("button.round", { "aria-label": "Actions" }, icon("more")));
+    el.addEventListener("click", (e) => { const more = e.target.closest(".round"); more ? el.more(more) : el.go(); });
+    return el;
+  };
+  function fill(el, t, name, sub, n1, n2) {
+    const look = t.name + t.icon + t.color;
+    if (el.look !== look) { el.look = look; el.children[0].replaceChildren(tile(t)); }
+    const set = (n, v) => { if (n.textContent !== v) n.textContent = v; };
+    set(el.children[1].children[0], name); set(el.children[1].children[1], sub);
+    set(el.children[2].children[0], n1); set(el.children[2].children[1], n2);
+  }
+  function draw() {
+    if (Shell.active !== win) return;
+    const sys = S.sys, cpu = Object.values(S.stats).reduce((n, s) => n + s.cpu, 0);
+    const g = (label, value, part, text) => h("div.gauge", h("small", label), h("b", value), h("i", { style: { "--p": Math.min(100, Math.round(part * 100)) + "%" } }), h("small", text));
+    meters.replaceChildren(...(sys ? [
+      g("Memory", bytes(sys.mem_free) + " free", 1 - sys.mem_free / (sys.mem_total || 1), "of " + bytes(sys.mem_total)),
+      g("Storage", bytes(sys.disk_free) + " free", 1 - sys.disk_free / (sys.disk_total || 1), "of " + bytes(sys.disk_total)),
+      g("Processor", Math.round(cpu / (sys.cores || 1)) + "%", cpu / 100 / (sys.cores || 1), "used by your apps"),
+      sys.battery != null && g("Battery", sys.battery + "%", sys.battery / 100, sys.charging ? "charging" : "not charging"),
+    ].filter(Boolean) : []));
+    const running = S.apps.filter((a) => isUp(a) || a.status === "installing").sort((a, b) => (S.stats[b.id]?.mem || 0) - (S.stats[a.id]?.mem || 0));
+    const rest = S.apps.filter((a) => !running.includes(a));
+    const show = (el, a) => {
+      const s = S.stats[a.id];
+      el.go = () => launch(S.app(a.id)); el.more = (b) => appMenu(b, S.app(a.id));
+      fill(el, a, a.name, (isUp(a) && s?.line) || describe(a) + (a.next_run && !isUp(a) ? `. Next: ${clock(a.next_run)}` : ""), isUp(a) && s ? s.cpu + "%" : "", isUp(a) && s?.mem ? bytes(s.mem) : "");
+      el.classList.toggle("bad", isDown(a));
+    };
+    keyed(up, running, (a) => a.id, row, show);
+    keyed(down, rest, (a) => a.id, row, show);
+    keyed(wins, S.windows, (w) => w.id, row, (el, w) => {
+      el.go = () => { saved.set("tab", w.id); Shell.wins.filter((x) => x.key === "terminal").forEach((x) => Shell.close(x)); Shell.open("terminal"); };
+      el.more = (b) => menu(b, [
+        ["open", "Open", el.go],
+        ["grid", "Make this an app…", () => editApp(null, { window: w })], null,
+        ["trash", "Close it", async () => { if (await ask({ title: "Close this terminal?", text: `${w.command || "Whatever is running"} in it will be ended.`, yes: "Close it", danger: true })) attempt(() => api("DELETE", "/api/windows/" + encodeURIComponent(w.id))); }, { danger: true }],
+      ]);
+      fill(el, { name: w.name, icon: "terminal", color: SYSTEM.terminal.color }, w.name || "shell", `${w.command || "shell"} in ${w.path || "~"}`, "", w.session === "phoned" ? "" : w.session);
+    });
+    [running, rest, S.windows].forEach((l, i) => { sections[i].hidden = !l.length && i > 0; });
+    if (!running.length) { up.known = null; up.replaceChildren(h("p.blank", "Nothing is running. Tap an app on your home screen to start it.")); }
+    else up.querySelector(".blank")?.remove();
+  }
+  const offs = ["apps", "stats", "windows"].map((x) => on(x, draw));
+  return {
+    show() { Live.want("tasks", { stats: true, windows: true }); draw(); },
+    hide() { Live.want("tasks"); },
+    close() { Live.want("tasks"); offs.forEach((f) => f()); },
+  };
+};
+
+/* ---------- Settings ---------- */
+
+Views.settings = (win) => {
+  const body = page(win, "Settings");
+  const patch = (p, done) => attempt(() => api("PATCH", "/api/settings", p)).then((r) => { if (r) { S.settings = r; if (done) toast(done); } return r; });
+  const row = (name, text, ...control) => h("div.row", h("div.words", h("b", name), text && h("small", text)), control);
+
+  const papers = h("div.papers", { role: "radiogroup", "aria-label": "Wallpaper" }, Object.entries(WALLPAPERS).map(([id, name]) =>
+    h("button", { role: "radio", "data-paper": id, "aria-label": name, title: name, onclick: () => { document.documentElement.dataset.wallpaper = id; mark(id); patch({ wallpaper: id }); } })));
+  const mark = (id) => papers.querySelectorAll("button").forEach((b) => b.setAttribute("aria-checked", String(b.dataset.paper === id)));
+
+  const topic = h("input", { placeholder: "my-phone-alerts", autocomplete: "off", spellcheck: "false", "aria-label": "ntfy topic", value: S.settings.ntfy_topic || "" });
+  const alerts = h("form.stack", { onsubmit: (e) => { e.preventDefault(); patch({ ntfy_topic: topic.value }, "Saved").then((r) => { if (r) topic.value = r.ntfy_topic || ""; }); } },
+    h("p", "Get a push message when an app crashes or Android closes it. Install the ", h("a", { href: "https://ntfy.sh", target: "_blank", rel: "noreferrer" }, "ntfy app"), ", subscribe to a topic only you know, and enter it here."),
+    h("div.join", topic, h("button.primary", "Save")));
+
+  const size = h("output", saved.get("termsize") || (COARSE ? "13" : "14"));
+  const step = (by) => () => {
+    const n = Math.min(24, Math.max(8, +size.textContent + by));
+    size.textContent = n;
+    saved.set("termsize", n);
+    for (const w of Shell.wins.filter((x) => /^(terminal|log|app)/.test(x.key))) if (w.el.querySelector(".term")) Shell.close(w);
+  };
+  const link = h("small"), about = h("small");
+  const full = document.fullscreenEnabled && h("button", { onclick: () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()) }, icon("full"), "Toggle");
+  body.append(
+    group("Wallpaper", papers),
+    group("Alerts", alerts),
+    group("Display",
+      row("Terminal text size", null, h("div.stepper", h("button", { "aria-label": "Smaller", onclick: step(-1) }, icon("minus")), size, h("button", { "aria-label": "Bigger", onclick: step(1) }, icon("plus")))),
+      full && row("Full screen", "Hides the browser's own bars. Or add phoned to your home screen from the browser's menu.", full)),
+    group("Connection",
+      h("div.row", h("div.words", h("b", "Your server"), link)),
+      h("div.row", h("div.words", h("b", "phoned"), about), h("a.button", { href: "https://github.com/Cyb0rgCode/proot", target: "_blank", rel: "noreferrer" }, "Project page")),
+      row("Sign out", "Forgets the token on this device only.", h("button.danger", { onclick: async () => {
+        if (await ask({ title: "Sign out of this device?", text: "You'll need the link or token from your server to get back in. Your apps keep running.", yes: "Sign out", danger: true })) { saved.set("token", null); saved.set("state", null); location.hash = ""; location.reload(); }
+      } }, icon("signout"), "Sign out"))));
+  const draw = () => {
+    mark(document.documentElement.dataset.wallpaper);
+    link.textContent = S.live ? `${S.host.name || "Connected"}, at ${location.host}` + (S.rtt != null ? `. Answers in ${S.rtt} ms.` : ".") : "Reconnecting";
+    about.textContent = `Version ${S.host.version || "?"}` + (S.host.arch ? `, ${S.host.arch}` : "");
+  };
+  const offs = [on("live", draw), on("apps", draw)];
+  draw();
+  return { show: draw, close: () => offs.forEach((f) => f()) };
+};
+
+/* ---------- adding and editing apps ---------- */
+
+const KINDS = [["web", "Web page", "It serves a page on a port"], ["terminal", "Terminal", "You use it in a terminal"], ["service", "Background", "It just runs, like a bot"]];
+
+async function editApp(a, { window: w } = {}) {
+  let full = { kind: "service", autorestart: w ? "off" : "on-crash", cwd: w?.path || "", cmd: w?.start_command || "", name: w?.start_command ? w.name : "" };
+  if (a) {
+    full = await attempt(() => api("GET", "/api/apps/" + a.id));
+    if (!full) return;
+    full.kind = a.kind;
+  }
+  const f = (name, props = {}) => h(props.rows ? "textarea" : "input", { name, autocomplete: "off", autocapitalize: "off", spellcheck: "false", value: full[name] ?? "", ...props });
+  const field = (label, input, hint) => h("label.field", h("span", label), input, hint && h("small", hint));
+  let color = full.color || "", kind = full.kind;
+
+  const preview = h("span"), name = f("name", { required: true, placeholder: "My bot", maxlength: 80 });
+  const glyph = f("icon", { placeholder: "🤖", maxlength: 16, "aria-label": "Icon: an emoji or a letter" });
+  const swatches = h("div.swatches", { role: "radiogroup", "aria-label": "Color" }, PALETTE.map((c) => h("button", { type: "button", role: "radio", "aria-label": c, style: { "--c": c }, onclick: () => { color = c; look(); } })));
+  function look() {
+    preview.replaceChildren(tile({ name: name.value || "?", icon: glyph.value.trim(), color: color || colorFor(name.value) }));
+    swatches.querySelectorAll("button").forEach((b, i) => b.setAttribute("aria-checked", String(PALETTE[i] === color)));
+  }
+  name.oninput = glyph.oninput = look;
+
+  const port = f("web", { placeholder: "3000", required: false });
+  const web = h("div", field("Port of its page", port, "phoned also passes it to your program as $PORT. An address or unix:/path works too."));
+  const kinds = h("div.segments", { role: "radiogroup", "aria-label": "What it is" }, KINDS.map(([k, label, text]) =>
+    h("button", { type: "button", role: "radio", onclick: () => { kind = k; pick(); } }, h("b", label), h("small", text))));
+  function pick() {
+    kinds.querySelectorAll("button").forEach((b, i) => b.setAttribute("aria-checked", String(KINDS[i][0] === kind)));
+    web.hidden = kind !== "web";
+    port.required = kind === "web";
+  }
+  const restart = h("select", { name: "autorestart" }, [["off", "Leave it stopped"], ["on-crash", "Start it again if it crashed"], ["always", "Always start it again"]].map(([v, t]) => h("option", { value: v, selected: v === full.autorestart }, t)));
+  const env = h("textarea", { rows: 3, autocapitalize: "off", spellcheck: "false", placeholder: "API_KEY=abc123", value: Object.entries(full.env || {}).map(([k, v]) => k + "=" + v).join("\n") });
+  const takeover = w && h("label.check", h("input", { type: "checkbox", checked: true }), "Close the terminal it runs in now, and start it again as an app");
+  const errors = h("p.error", { role: "alert", hidden: true });
+
+  const form = h("form.form", { id: "appform", onsubmit: save },
+    h("div.looks", preview, h("div", field("Name", name), h("div.pair", field("Icon", glyph), h("div.field", h("span", "Color"), swatches)))),
+    field("Command", f("cmd", { rows: 2, required: true, placeholder: "python3 bot.py" })),
+    field("Folder", f("cwd", { placeholder: "Home folder" })),
+    h("div.field", h("span", "What it is"), kinds), web,
+    field("When it ends", restart),
+    h("details", { open: !!(full.schedule || full.env || full.path) }, h("summary", "More"),
+      field("Schedule", f("schedule", { placeholder: "0 3 * * *" }), "Cron format. This example starts it every day at 3:00."),
+      field("Variables", env, "One NAME=value per line."),
+      field("Start page", f("path", { placeholder: "/" }), "For web pages that don't start at /.")),
+    takeover, errors);
+  const l = sheet({ title: a ? "Edit " + a.name : w ? "Make this an app" : "Add your own app", body: form,
+    foot: h("button.primary", { type: "submit", form: "appform" }, a ? "Save" : "Add and start") });
+  look();
+  pick();
+  if (!COARSE) name.focus();
+
+  async function save(e) {
+    e.preventDefault();
+    const d = Object.fromEntries(new FormData(form));
+    const vars = {};
+    for (const line of env.value.split("\n").map((x) => x.trim()).filter(Boolean)) {
+      const i = line.indexOf("=");
+      vars[i < 0 ? line : line.slice(0, i).trim()] = i < 0 ? "" : line.slice(i + 1);
+    }
+    const body = { ...d, kind, color, env: vars, web: kind === "web" ? d.web : a?.web && kind === a.kind ? a.web : "" };
+    if (w) body.takeover = takeover.querySelector("input").checked;
+    try {
+      const r = a ? await api("PATCH", "/api/apps/" + a.id, body)
+        : await api("POST", w ? `/api/windows/${encodeURIComponent(w.id)}/adopt` : "/api/apps", body);
+      l.close();
+      toast(a ? "Saved" + (isUp(a) ? ". Restart it to apply changes." : "") : r.name + " is on your home screen");
+      if (!a) Shell.home();
+    } catch (err) {
+      errors.textContent = err.message;
+      errors.hidden = false;
+      errors.scrollIntoView({ block: "nearest" });
+    }
+  }
+}

@@ -6,7 +6,6 @@
 package sched
 
 import (
-	"syscall"
 	"time"
 
 	"github.com/robfig/cron/v3"
@@ -63,32 +62,6 @@ func (s *Scheduler) FireDue(minute time.Time) {
 		if !sched.Next(minute.Add(-time.Second)).Equal(minute) {
 			continue
 		}
-		if running(app.ID) {
-			continue
-		}
-		s.starter.Start(app.ID)
+		s.starter.Start(app.ID) // does nothing if it's already running
 	}
-}
-
-func running(id string) bool {
-	rs, err := state.ReadRunState(id)
-	if err != nil || rs == nil || rs.EndedAt != nil {
-		return false
-	}
-	return pidAlive(rs.PID)
-}
-
-func pidAlive(pid int) bool {
-	if pid <= 0 {
-		return false
-	}
-	return sysKill(pid) == nil
-}
-
-func sysKill(pid int) error {
-	err := syscall.Kill(pid, 0)
-	if err == syscall.EPERM {
-		return nil
-	}
-	return err
 }

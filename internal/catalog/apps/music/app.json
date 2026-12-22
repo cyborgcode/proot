@@ -1,0 +1,11 @@
+{
+  "name": "Navidrome", "version": "0.65.0", "category": "Everyday", "order": 30,
+  "tagline": "Stream your own music collection",
+  "about": "Put music in ~/Music (the Files app can upload it) and play it from any browser, with albums, playlists and search.",
+  "notes": ["The first time, it asks you to create an account. It stays on your server."],
+  "size": "80 MB", "homepage": "https://www.navidrome.org",
+  "keeps": "Your music in ~/Music stays. Playlists and play counts are removed.",
+  "icon": "music", "color": "#c2447d", "kind": "web", "autorestart": "on-crash",
+  "cmd": "mkdir -p \"$HOME/Music\"; export ND_ADDRESS=\"unix:$APP_SOCK\" ND_MUSICFOLDER=\"$HOME/Music\" ND_DATAFOLDER=\"$APP_DIR/data\" ND_ENABLEINSIGHTSCOLLECTOR=false; exec \"$APP_DIR/navidrome\"",
+  "web": "unix:$APP_SOCK", "path": "/app/"
+}

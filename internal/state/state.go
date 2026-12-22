@@ -4,7 +4,7 @@
 // Write discipline (this is what keeps the design race-free):
 //   - apps.json is written only by the agent (API), read by the wrapper.
 //   - state/<id>.json is written only by the wrapper, read by the agent.
-//   - state/<id>.stopped is created/removed only by the agent, read by the wrapper.
+//   - the .stopped and .restart flags are how the agent talks to the wrapper.
 //
 // All writes are atomic (temp file + rename).
 package state
@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -24,18 +25,81 @@ import (
 	"phoned/internal/config"
 )
 
+// App kinds decide what tapping the icon does.
+const (
+	KindWeb      = "web"      // opens the app's web page
+	KindTerminal = "terminal" // opens the program in a terminal, closes with it
+	KindService  = "service"  // runs in the background; opening shows its output
+)
+
 // App is a user-defined program phoned manages.
 type App struct {
 	ID          string            `json:"id"`
 	Name        string            `json:"name"`
-	Cmd         string            `json:"cmd"` // run via `sh -c`
+	Kind        string            `json:"kind,omitempty"`
+	Icon        string            `json:"icon,omitempty"`  // glyph name or emoji
+	Color       string            `json:"color,omitempty"` // #rrggbb
+	Cmd         string            `json:"cmd"`             // run via `sh -c`
 	Cwd         string            `json:"cwd,omitempty"`
 	Env         map[string]string `json:"env,omitempty"`
 	Autorestart string            `json:"autorestart"` // "off" | "on-crash" | "always"
-	Pinned      bool              `json:"pinned,omitempty"`
 	// Schedule is an optional 5-field cron expression; the agent starts
 	// the app at each firing if it isn't already running.
 	Schedule string `json:"schedule,omitempty"`
+	// Web is where the app's own web server listens: a port ("3000"), a
+	// URL on this machine, or "unix:/path/to.sock". $VARS are expanded.
+	Web  string `json:"web,omitempty"`
+	Path string `json:"path,omitempty"` // page to open, default "/"
+	// GatePort is the port phoned publishes the app's page on.
+	GatePort int `json:"gate_port,omitempty"`
+	// Catalog is the store entry this app was installed from.
+	Catalog string `json:"catalog,omitempty"`
+	// Secret is random per app and handed to it as $APP_SECRET, so its
+	// local web server can refuse everyone but phoned.
+	Secret string `json:"secret,omitempty"`
+}
+
+// EffectiveKind fills in the kind for definitions that predate it.
+func (a App) EffectiveKind() string {
+	switch {
+	case a.Kind != "":
+		return a.Kind
+	case a.Web != "":
+		return KindWeb
+	}
+	return KindService
+}
+
+// Vars are the variables phoned gives an app, both in its environment and
+// in its Web address.
+func (a App) Vars() map[string]string {
+	v := map[string]string{
+		"APP_ID":         a.ID,
+		"APP_DIR":        config.AppDir(a.ID),
+		"APP_SOCK":       config.SockFile(a.ID),
+		"APP_SECRET":     a.Secret,
+		"PHONED_RUNTIME": config.RuntimeDir(),
+	}
+	if _, err := strconv.ParseUint(a.Web, 10, 16); err == nil {
+		v["PORT"] = a.Web
+	}
+	return v
+}
+
+// Installed reports whether the app's files are in place. Apps that don't
+// come from the store have nothing to install.
+func (a App) Installed() bool {
+	if a.Catalog == "" {
+		return true
+	}
+	_, err := os.Stat(config.InstallMark(a.ID))
+	return err == nil
+}
+
+// InstalledVersion is the store version that was installed, "" if none.
+func (a App) InstalledVersion() string {
+	b, _ := os.ReadFile(config.InstallMark(a.ID))
+	return strings.TrimSpace(string(b))
 }
 
 // Settings is the agent-wide configuration in ~/.phoned/config.json.
@@ -43,7 +107,13 @@ type Settings struct {
 	// NtfyTopic is a full ntfy publish URL (e.g. https://ntfy.sh/my-alerts).
 	// Empty disables crash notifications.
 	NtfyTopic string `json:"ntfy_topic,omitempty"`
+	Wallpaper string `json:"wallpaper,omitempty"`
+	// Home is the order of app ids on the home screen. Apps missing from
+	// it are shown at the end.
+	Home []string `json:"home,omitempty"`
 }
+
+var settingsMu sync.Mutex
 
 func LoadSettings() (Settings, error) {
 	var st Settings
@@ -60,25 +130,46 @@ func LoadSettings() (Settings, error) {
 	return st, nil
 }
 
-func SaveSettings(st Settings) error {
-	return writeJSONAtomic(config.SettingsFile(), st)
+// UpdateSettings applies fn to the stored settings.
+func UpdateSettings(fn func(*Settings)) (Settings, error) {
+	settingsMu.Lock()
+	defer settingsMu.Unlock()
+	st, err := LoadSettings()
+	if err != nil {
+		return st, err
+	}
+	fn(&st)
+	return st, writeJSONAtomic(config.SettingsFile(), st)
 }
+
+// WrapperProto is bumped when the agent starts relying on wrapper behavior
+// older wrappers (still running across an upgrade) don't have.
+const WrapperProto = 2
+
+// PhaseInstall marks a run that is the store's install script, not the app.
+const PhaseInstall = "install"
 
 // RunState is written by the wrapper as the app runs. One file per app.
 type RunState struct {
-	ID         string     `json:"id"`
-	PID        int        `json:"pid"` // wrapper's child (the actual app)
-	WrapperPID int        `json:"wrapper_pid"`
-	WindowID   string     `json:"window_id"` // tmux @n
-	PaneID     string     `json:"pane_id"`   // tmux %n
-	StartedAt  time.Time  `json:"started_at"`
-	EndedAt    *time.Time `json:"ended_at,omitempty"`
-	ExitCode   *int       `json:"exit_code,omitempty"`
-	Signal     string     `json:"signal,omitempty"`
-	// Launches holds recent child launch times (bounded); the wrapper's
-	// circuit breaker and the UI's restart counter both read from it.
-	Launches []time.Time `json:"launches,omitempty"`
-	Breaker  bool        `json:"breaker,omitempty"` // crash loop: wrapper gave up
+	ID           string     `json:"id"`
+	Proto        int        `json:"proto"`
+	Phase        string     `json:"phase,omitempty"`
+	PID          int        `json:"pid"` // wrapper's child (the actual app)
+	PIDStart     uint64     `json:"pid_start,omitempty"`
+	WrapperPID   int        `json:"wrapper_pid"`
+	WrapperStart uint64     `json:"wrapper_start,omitempty"`
+	WindowID     string     `json:"window_id"` // tmux @n
+	PaneID       string     `json:"pane_id"`   // tmux %n
+	StartedAt    time.Time  `json:"started_at"`
+	EndedAt      *time.Time `json:"ended_at,omitempty"`
+	ExitCode     *int       `json:"exit_code,omitempty"`
+	Signal       string     `json:"signal,omitempty"`
+	// Closed means the app didn't end by itself: its window was taken away,
+	// as happens to everything at once when the machine shuts down.
+	Closed bool `json:"closed,omitempty"`
+	// Restarts counts automatic restarts since a person last started it.
+	Restarts int  `json:"restarts,omitempty"`
+	Breaker  bool `json:"breaker,omitempty"` // crash loop: wrapper gave up
 }
 
 var validID = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
@@ -157,6 +248,25 @@ func (s *Store) Upsert(app App) error {
 	return writeJSONAtomic(config.AppsFile(), apps)
 }
 
+// Update applies fn to a stored app. fn may veto by returning an error.
+func (s *Store) Update(id string, fn func(*App) error) (App, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	apps, err := s.Load()
+	if err != nil {
+		return App{}, err
+	}
+	for i := range apps {
+		if apps[i].ID == id {
+			if err := fn(&apps[i]); err != nil {
+				return App{}, err
+			}
+			return apps[i], writeJSONAtomic(config.AppsFile(), apps)
+		}
+	}
+	return App{}, fmt.Errorf("no such app: %s", id)
+}
+
 func (s *Store) Delete(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -191,10 +301,6 @@ func ReadRunState(id string) (*RunState, error) {
 }
 
 func WriteRunState(rs *RunState) error {
-	// Keep the launch history bounded.
-	if n := len(rs.Launches); n > 20 {
-		rs.Launches = rs.Launches[n-20:]
-	}
 	return writeJSONAtomic(config.StateFile(rs.ID), rs)
 }
 
@@ -202,23 +308,34 @@ func RemoveRunState(id string) {
 	os.Remove(config.StateFile(id))
 	os.Remove(config.CrashFile(id))
 	os.Remove(config.StoppedFlag(id))
+	os.Remove(config.RestartFlag(id))
 }
 
-// Stopped flag: "the user asked for this app to stay down".
+// SetStopped records that the user asked for this app to stay down.
 func SetStopped(id string, stopped bool) error {
-	if stopped {
-		return os.WriteFile(config.StoppedFlag(id), nil, 0o600)
-	}
-	err := os.Remove(config.StoppedFlag(id))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	return err
+	return setFlag(config.StoppedFlag(id), stopped)
 }
 
 func IsStopped(id string) bool {
 	_, err := os.Stat(config.StoppedFlag(id))
 	return err == nil
+}
+
+// SetRestart asks the wrapper to relaunch the app as soon as it exits,
+// without treating that exit as a crash.
+func SetRestart(id string) error { return setFlag(config.RestartFlag(id), true) }
+
+// TakeRestart consumes the restart request, if there is one.
+func TakeRestart(id string) bool { return os.Remove(config.RestartFlag(id)) == nil }
+
+func setFlag(path string, on bool) error {
+	if on {
+		return os.WriteFile(path, nil, 0o600)
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 func writeJSONAtomic(path string, v any) error {

@@ -1,7 +1,7 @@
-// phoned — pm2's dashboard with tmux's interactivity.
+// phoned — a home screen for the server in your pocket.
 //
 //	phoned serve [--listen 127.0.0.1:8689]   start the agent + web UI
-//	phoned run --id <id>                     internal: app wrapper (run by tmux)
+//	phoned run --id <id> [--install]         internal: app wrapper (run by tmux)
 package main
 
 import (
@@ -18,7 +18,11 @@ import (
 //go:embed web
 var webEmbed embed.FS
 
-const defaultListen = "127.0.0.1:8689" // 8689 = t-m-u-x on a phone keypad
+const (
+	version       = "0.5.0"
+	defaultListen = "127.0.0.1:8689" // 8689 = t-m-u-x on a phone keypad
+	defaultPorts  = "8700-8799"
+)
 
 func main() {
 	if len(os.Args) < 2 {
@@ -29,9 +33,10 @@ func main() {
 	case "serve":
 		fs := flag.NewFlagSet("serve", flag.ExitOnError)
 		listen := fs.String("listen", defaultListen,
-			"address to listen on (use 0.0.0.0:8689 to expose on the LAN)")
+			"address to listen on (your Tailscale IP, or 0.0.0.0:8689 for the whole network)")
+		ports := fs.String("app-ports", defaultPorts, "ports on the same address for the pages of web apps")
 		fs.Parse(os.Args[2:])
-		if err := serve(*listen); err != nil {
+		if err := serve(*listen, *ports); err != nil {
 			fmt.Fprintln(os.Stderr, "phoned:", err)
 			os.Exit(1)
 		}
@@ -39,35 +44,42 @@ func main() {
 		fs := flag.NewFlagSet("run", flag.ExitOnError)
 		id := fs.String("id", "", "app id (from apps.json)")
 		dir := fs.String("dir", "", "phoned state directory (overrides PHONED_DIR)")
+		install := fs.Bool("install", false, "run the app's store installer instead of the app")
 		fs.Parse(os.Args[2:])
 		if *dir != "" {
 			os.Setenv("PHONED_DIR", *dir)
 		}
-		os.Exit(runner.Main(*id))
+		os.Exit(runner.Main(*id, *install))
 	case "version", "--version", "-v":
-		fmt.Println("phoned 0.4.0")
+		fmt.Println("phoned " + version)
 	default:
 		usage()
 		os.Exit(2)
 	}
 }
 
-func serve(listen string) error {
-	webFS, err := fs.Sub(webEmbed, "web")
+func serve(listen, ports string) error {
+	var lo, hi int
+	if n, _ := fmt.Sscanf(ports, "%d-%d", &lo, &hi); n != 2 || lo < 1 || hi > 65535 || lo > hi {
+		return fmt.Errorf("--app-ports must look like %s", defaultPorts)
+	}
+	web, err := fs.Sub(webEmbed, "web")
 	if err != nil {
 		return err
 	}
-	srv, err := server.New(webFS)
+	srv, err := server.New(server.Options{Listen: listen, AppPorts: [2]int{lo, hi}, Version: version, Web: web})
 	if err != nil {
 		return err
 	}
-	return srv.ListenAndServe(listen)
+	return srv.ListenAndServe()
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, `phoned — a web dashboard for everything running in tmux
+	fmt.Fprintln(os.Stderr, `phoned — a home screen for the server in your pocket
 
 usage:
-  phoned serve [--listen ADDR]   start the agent and web UI (default `+defaultListen+`)
-  phoned version                 print version`)
+  phoned serve [--listen ADDR] [--app-ports LO-HI]
+                      start the agent and web UI (default `+defaultListen+`,
+                      web apps on ports `+defaultPorts+`)
+  phoned version      print version`)
 }

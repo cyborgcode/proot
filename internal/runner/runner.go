@@ -3,10 +3,13 @@
 // runtime state file, which is what makes the agent/wrapper split race-free:
 // the agent can die and the wrapper keeps recording faithfully.
 //
-// The wrapper also keeps the pane alive after the app exits (showing the
-// exit status and a restart prompt) instead of letting the window vanish
-// along with the last error output, and implements the auto-restart policy
-// locally so supervision works even with no agent running.
+// The wrapper also keeps the window open after the app fails (showing the
+// exit status and a restart prompt) instead of letting it vanish along with
+// the last error output, and implements the auto-restart policy locally so
+// supervision works even with no agent running.
+//
+// With --install it runs the app's store install script the same way, so an
+// install can be watched, can ask questions, and leaves its error on screen.
 package runner
 
 import (
@@ -15,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -23,7 +27,9 @@ import (
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 
+	"phoned/internal/catalog"
 	"phoned/internal/config"
+	"phoned/internal/procstat"
 	"phoned/internal/state"
 	"phoned/internal/tmuxctl"
 )
@@ -41,14 +47,17 @@ type wrapper struct {
 	store    *state.Store
 	paneID   string
 	windowID string
+	tty      *term.State // as the window started, to clean up after apps
 
-	mu sync.Mutex // guards state file writes between main loop and signal handler
+	// poke wakes waitKey: the agent sends SIGUSR1 for "start now".
+	pokeR, pokeW int
+
+	mu sync.Mutex // guards rs between main loop and signal handler
 	rs *state.RunState
 }
 
-// Main is the entry point for `phoned run --id <id>`. It never returns
-// except by exiting the process.
-func Main(id string) int {
+// Main is the entry point for `phoned run`. The caller exits with its result.
+func Main(id string, install bool) int {
 	if !state.ValidID(id) {
 		fmt.Fprintf(os.Stderr, "phoned run: invalid app id %q\n", id)
 		return 2
@@ -57,30 +66,71 @@ func Main(id string) int {
 		fmt.Fprintf(os.Stderr, "phoned run: %v\n", err)
 		return 1
 	}
-	w := &wrapper{id: id, store: state.NewStore()}
-	w.paneID = os.Getenv("TMUX_PANE")
+	w := &wrapper{id: id, store: state.NewStore(), paneID: os.Getenv("TMUX_PANE")}
 	if w.paneID != "" {
 		if out, err := exec.Command("tmux", "display-message", "-p", "-t", w.paneID, "#{window_id}").Output(); err == nil {
 			w.windowID = strings.TrimSpace(string(out))
 		}
 	}
+	w.tty, _ = term.GetState(int(os.Stdin.Fd()))
 
-	// tmux kill-window HUPs the pane's process group; record the death so
-	// the agent can tell "closed" from "killed by Android" (which leaves
-	// no ended_at behind).
-	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, syscall.SIGHUP, syscall.SIGTERM, syscall.SIGINT)
+	var p [2]int
+	if err := unix.Pipe2(p[:], unix.O_CLOEXEC|unix.O_NONBLOCK); err != nil {
+		fmt.Fprintf(os.Stderr, "phoned run: %v\n", err)
+		return 1
+	}
+	w.pokeR, w.pokeW = p[0], p[1]
+
+	sig := make(chan os.Signal, 4)
+	signal.Notify(sig, syscall.SIGHUP, syscall.SIGTERM, syscall.SIGINT, syscall.SIGUSR1)
 	go func() {
-		s := <-sig
-		w.recordEnd(nil, s.String())
-		os.Exit(1)
+		for s := range sig {
+			switch s {
+			case syscall.SIGUSR1:
+				unix.Write(w.pokeW, []byte{1})
+			case syscall.SIGHUP, syscall.SIGTERM:
+				// The window is going away: someone closed it, or the whole
+				// machine is shutting down. Take the app along, and note
+				// that it wasn't the app's doing.
+				w.killChild()
+				w.recordEnd(nil, s.(syscall.Signal).String(), func(rs *state.RunState) { rs.Closed = true })
+				os.Exit(1)
+			}
+		}
 	}()
 
+	if install {
+		return w.install()
+	}
 	return w.loop()
 }
 
+// result is how a child ended.
+type result struct {
+	code        int
+	signal      string
+	interrupted bool // Ctrl-C: someone wanted it gone
+	dur         time.Duration
+}
+
+func (r result) failed() bool { return (r.code != 0 || r.signal != "") && !r.interrupted }
+
+func (r result) String() string {
+	switch {
+	case r.interrupted:
+		return "interrupted"
+	case r.signal != "":
+		return "terminated by signal " + r.signal
+	case r.code == 0:
+		return "exited cleanly (code 0)"
+	}
+	return fmt.Sprintf("\x1b[31mcrashed (code %d)\x1b[0m", r.code)
+}
+
 func (w *wrapper) loop() int {
-	backoffN := 0
+	backoffN, restarts := 0, 0
+	var launches []time.Time
+	manual := func() { backoffN, restarts, launches = 0, 0, nil }
 	for {
 		app, ok, err := w.store.Get(w.id)
 		if err != nil || !ok {
@@ -90,106 +140,221 @@ func (w *wrapper) loop() int {
 			}
 			continue
 		}
+		launches = append(launches, time.Now())
 
-		start := time.Now()
-		exitCode, sigName, runErr := w.runChild(app)
-		dur := time.Since(start)
-		if dur >= goodRun {
+		res := w.runChild(app, "", app.Cmd, restarts)
+		if state.TakeRestart(w.id) {
+			manual()
+			continue
+		}
+		if res.dur >= goodRun {
 			backoffN = 0
 		}
-
-		crashed := runErr != nil || exitCode != 0 || sigName != ""
-		if crashed {
-			w.captureCrash()
+		if res.failed() && !state.IsStopped(w.id) {
+			w.captureCrash() // before recording the end, so the log is there when the UI asks
 		}
+		tripped := recent(launches) >= breakerCount &&
+			(app.Autorestart == "always" || (app.Autorestart == "on-crash" && res.failed()))
+		w.recordEnd(&res.code, res.signal, func(rs *state.RunState) {
+			rs.Breaker = tripped && !state.IsStopped(w.id)
+		})
 
 		switch {
 		case state.IsStopped(w.id):
-			w.printf("stopped — press r to restart, q to close")
+			w.printf("stopped — press r to start, q to close")
 			if !w.waitKey(0) {
 				return 0
 			}
-		case w.breakerTripped():
-			w.setBreaker(true)
+			manual()
+		case tripped:
 			w.printf("crash loop: %d starts in %s — giving up. press r to retry, q to close",
 				breakerCount, breakerWindow)
 			if !w.waitKey(0) {
 				return 1
 			}
-			w.setBreaker(false)
-		case app.Autorestart == "always" || (app.Autorestart == "on-crash" && crashed):
+			manual()
+		case app.Autorestart == "always" || (app.Autorestart == "on-crash" && res.failed()):
 			backoffN++
-			delay := time.Duration(1<<uint(min(backoffN-1, 6))) * time.Second
-			if delay > maxBackoff {
-				delay = maxBackoff
-			}
-			w.printf("%s — restarting in %s (r = now, q = close)", exitDesc(exitCode, sigName), delay)
+			restarts++
+			delay := min(time.Duration(1<<min(backoffN-1, 6))*time.Second, maxBackoff)
+			w.printf("%s — restarting in %s (r = now, q = close)", res, delay)
 			if !w.waitKey(delay) {
 				return 0
 			}
+		case app.EffectiveKind() == state.KindTerminal && !res.failed():
+			return 0 // quitting a terminal app closes it, like any app
 		default:
-			w.printf("%s — press r to restart, q to close", exitDesc(exitCode, sigName))
+			w.printf("%s — press r to restart, q to close", res)
 			if !w.waitKey(0) {
-				return boolToExit(crashed)
+				return 0
 			}
+			manual()
 		}
 		state.SetStopped(w.id, false) // restarting implies un-stopping
 	}
 }
 
-// runChild launches the app and blocks until it exits, keeping the state
-// file current on both edges.
-func (w *wrapper) runChild(app state.App) (exitCode int, sigName string, err error) {
-	fmt.Printf("\x1b[2m[phoned] starting %s: %s\x1b[0m\r\n", app.ID, app.Cmd)
+func recent(launches []time.Time) int {
+	n := 0
+	for _, t := range launches {
+		if time.Since(t) < breakerWindow {
+			n++
+		}
+	}
+	return n
+}
 
-	cmd := exec.Command("sh", "-c", app.Cmd)
-	cmd.Dir = app.Cwd
+// install runs the store's install script until it succeeds or the user
+// gives up.
+func (w *wrapper) install() int {
+	for {
+		app, ok, err := w.store.Get(w.id)
+		if err != nil || !ok {
+			fmt.Fprintf(os.Stderr, "phoned run: no such app %q\n", w.id)
+			return 1
+		}
+		entry, ok := catalog.Get(app.Catalog)
+		if !ok {
+			fmt.Fprintf(os.Stderr, "phoned run: %q is not in the store\n", app.Catalog)
+			return 1
+		}
+		script, err := w.prepareInstall(app, entry)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "phoned run: %v\n", err)
+			return 1
+		}
+		res := w.runChild(app, state.PhaseInstall, "exec sh "+shellQuote(script), 0)
+		if res.code == 0 && res.signal == "" {
+			if err := os.WriteFile(config.InstallMark(app.ID), []byte(entry.Version+"\n"), 0o600); err != nil {
+				fmt.Fprintf(os.Stderr, "phoned run: %v\n", err)
+				res.code = 1
+			}
+		}
+		if res.code != 0 || res.signal != "" {
+			w.captureCrash()
+		}
+		w.recordEnd(&res.code, res.signal)
+		if res.code == 0 && res.signal == "" {
+			return 0
+		}
+		w.printf("%s could not be installed — press r to try again, q to close", app.Name)
+		if !w.waitKey(0) {
+			return 1
+		}
+	}
+}
+
+func (w *wrapper) prepareInstall(app state.App, entry catalog.Entry) (string, error) {
+	dir := config.AppDir(app.ID)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	// Until the script succeeds the app doesn't count as installed. The
+	// env file is the script's to write.
+	os.Remove(config.InstallMark(app.ID))
+	os.Remove(config.EnvFile(app.ID))
+	script := filepath.Join(dir, ".install.sh")
+	return script, os.WriteFile(script, []byte(entry.Script), 0o700)
+}
+
+// runChild launches a command line and blocks until it exits, keeping the
+// state file current. Recording the end is left to the caller.
+func (w *wrapper) runChild(app state.App, phase, line string, restarts int) result {
+	switch {
+	case phase == state.PhaseInstall:
+		fmt.Printf("\x1b[2mInstalling %s\x1b[0m\r\n", app.Name)
+	case app.EffectiveKind() != state.KindTerminal: // those get a clean screen
+		fmt.Printf("\x1b[2m$ %s\x1b[0m\r\n", app.Cmd)
+	}
+
+	if _, err := os.Stat(config.EnvFile(app.ID)); err == nil && phase == "" {
+		line = ". " + shellQuote(config.EnvFile(app.ID)) + "\n" + line
+	}
+	// A socket left behind by a killed app would block the next start.
+	os.Remove(config.SockFile(app.ID))
+
+	cmd := exec.Command("sh", "-c", line)
+	cmd.Dir = expandHome(app.Cwd)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	cmd.Env = os.Environ()
+	if os.Getenv("LANG")+os.Getenv("LC_ALL")+os.Getenv("LC_CTYPE") == "" {
+		cmd.Env = append(cmd.Env, "LANG=C.UTF-8") // or accents and boxes turn to junk
+	}
+	for k, v := range app.Vars() {
+		cmd.Env = append(cmd.Env, k+"="+v)
+	}
 	for k, v := range app.Env {
 		cmd.Env = append(cmd.Env, k+"="+v)
 	}
+	if w.tty != nil {
+		// The app gets the terminal to itself: Ctrl-C reaches it and not
+		// this wrapper, which has to survive to report what happened.
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Foreground: true, Ctty: int(os.Stdin.Fd())}
+	}
+	start := time.Now()
 	if err := cmd.Start(); err != nil {
-		w.recordStart(0)
-		code := 127
-		w.recordEnd(&code, "")
 		fmt.Fprintf(os.Stderr, "[phoned] failed to start: %v\r\n", err)
-		return 127, "", err
+		w.recordStart(0, phase, restarts)
+		return result{code: 127}
 	}
-	w.recordStart(cmd.Process.Pid)
+	w.recordStart(cmd.Process.Pid, phase, restarts)
 
-	werr := cmd.Wait()
+	err := cmd.Wait()
+	w.reclaimTerminal()
+	res := result{dur: time.Since(start)}
 	var ee *exec.ExitError
-	if errors.As(werr, &ee) {
+	if errors.As(err, &ee) {
 		if ws, ok := ee.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
-			sigName = ws.Signal().String()
+			res.signal = ws.Signal().String()
 		}
-		exitCode = ee.ExitCode()
-	} else if werr != nil {
-		exitCode = 1
+		res.code = ee.ExitCode()
+	} else if err != nil {
+		res.code = 1
 	}
-	w.recordEnd(&exitCode, sigName)
-	return exitCode, sigName, nil
+	res.interrupted = state.Interrupted(&res.code, res.signal)
+	return res
 }
 
-func (w *wrapper) recordStart(pid int) {
+// reclaimTerminal takes the foreground back and undoes whatever a killed
+// full-screen app left behind, or its error would be unreadable.
+func (w *wrapper) reclaimTerminal() {
+	if w.tty == nil {
+		return
+	}
+	fd := int(os.Stdin.Fd())
+	signal.Ignore(syscall.SIGTTOU) // we're in the background until this succeeds
+	unix.IoctlSetPointerInt(fd, unix.TIOCSPGRP, unix.Getpgrp())
+	term.Restore(fd, w.tty)
+	signal.Reset(syscall.SIGTTOU)
+	fmt.Print("\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?1l\x1b>\x1b[?25h\x1b[0m")
+}
+
+func (w *wrapper) killChild() {
+	w.mu.Lock()
+	var pid int
+	if w.rs != nil && w.rs.EndedAt == nil {
+		pid = w.rs.PID
+	}
+	w.mu.Unlock()
+	if pid > 0 {
+		procstat.Signal(procstat.Tree(pid), syscall.SIGTERM)
+	}
+}
+
+func (w *wrapper) recordStart(pid int, phase string, restarts int) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	prev, _ := state.ReadRunState(w.id)
-	rs := &state.RunState{
-		ID: w.id, PID: pid, WrapperPID: os.Getpid(),
+	w.rs = &state.RunState{
+		ID: w.id, Proto: state.WrapperProto, Phase: phase,
+		PID: pid, PIDStart: procstat.StartTime(pid),
+		WrapperPID: os.Getpid(), WrapperStart: procstat.StartTime(os.Getpid()),
 		WindowID: w.windowID, PaneID: w.paneID,
-		StartedAt: time.Now(),
+		StartedAt: time.Now(), Restarts: restarts,
 	}
-	if prev != nil {
-		rs.Launches = prev.Launches
-	}
-	rs.Launches = append(rs.Launches, rs.StartedAt)
-	w.rs = rs
-	state.WriteRunState(rs)
+	state.WriteRunState(w.rs)
 }
 
-func (w *wrapper) recordEnd(exitCode *int, sigName string) {
+func (w *wrapper) recordEnd(exitCode *int, sigName string, more ...func(*state.RunState)) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.rs == nil || w.rs.EndedAt != nil {
@@ -199,33 +364,10 @@ func (w *wrapper) recordEnd(exitCode *int, sigName string) {
 	w.rs.EndedAt = &now
 	w.rs.ExitCode = exitCode
 	w.rs.Signal = sigName
+	for _, fn := range more {
+		fn(w.rs)
+	}
 	state.WriteRunState(w.rs)
-}
-
-func (w *wrapper) setBreaker(v bool) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.rs == nil {
-		return
-	}
-	w.rs.Breaker = v
-	state.WriteRunState(w.rs)
-}
-
-func (w *wrapper) breakerTripped() bool {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.rs == nil {
-		return false
-	}
-	n := 0
-	cutoff := time.Now().Add(-breakerWindow)
-	for _, t := range w.rs.Launches {
-		if t.After(cutoff) {
-			n++
-		}
-	}
-	return n >= breakerCount
 }
 
 // captureCrash snapshots the pane's last lines — the app's "last words".
@@ -233,43 +375,53 @@ func (w *wrapper) captureCrash() {
 	if w.paneID == "" {
 		return
 	}
-	if out, err := tmuxctl.Capture(w.paneID, crashLines, false); err == nil {
-		hdr := fmt.Sprintf("# %s crashed at %s\n", w.id, time.Now().Format(time.RFC3339))
-		os.WriteFile(config.CrashFile(w.id), []byte(hdr+out+"\n"), 0o600)
+	if out, err := tmuxctl.Capture(w.paneID, crashLines); err == nil {
+		os.WriteFile(config.CrashFile(w.id), []byte(strings.TrimRight(out, "\n ")+"\n"), 0o600)
 	}
 }
 
-// waitKey blocks until 'r' (restart, returns true) or 'q' (returns false).
-// With timeout > 0 it auto-restarts (returns true) when the timer fires.
-// The agent drives remote restarts by sending a literal 'r' into the pane.
-//
-// Go keeps fd 0 in blocking mode (SetReadDeadline is unsupported on it),
-// so the timeout is implemented with poll(2) + a one-byte read.
+// waitKey blocks until 'r' or a poke from the agent (true) or 'q' (false).
+// With timeout > 0 it returns true when the timer fires.
 func (w *wrapper) waitKey(timeout time.Duration) bool {
 	fd := int(os.Stdin.Fd())
-	oldState, rawErr := term.MakeRaw(fd)
-	if rawErr == nil {
-		defer term.Restore(fd, oldState)
+	if old, err := term.MakeRaw(fd); err == nil {
+		defer term.Restore(fd, old)
 	}
-	deadline := time.Time{}
+	w.drainPokes()
+	var deadline time.Time
 	if timeout > 0 {
 		deadline = time.Now().Add(timeout)
 	}
 	for {
-		if !deadline.IsZero() && time.Now().After(deadline) {
-			return true
+		if !deadline.IsZero() {
+			if time.Now().After(deadline) {
+				return true
+			}
+			// A Stop from the UI during a backoff wait cancels the restart.
+			if state.IsStopped(w.id) {
+				w.printf("stopped — press r to start, q to close")
+				deadline = time.Time{}
+			}
 		}
-		// A Stop from the UI during a backoff wait cancels the restart.
-		if timeout > 0 && state.IsStopped(w.id) {
-			w.printf("stopped — press r to restart, q to close")
-			deadline = time.Time{}
-			timeout = 0
+		// Go keeps fd 0 in blocking mode, so timeouts need poll(2). With
+		// no deadline there is nothing to check between keys.
+		ms := -1
+		if !deadline.IsZero() {
+			ms = 300
 		}
-		b, ok := readByteTimeout(fd, 300*time.Millisecond)
-		if !ok {
+		pfd := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}, {Fd: int32(w.pokeR), Events: unix.POLLIN}}
+		if n, err := unix.Poll(pfd, ms); err != nil || n == 0 {
 			continue
 		}
-		switch b {
+		if pfd[1].Revents != 0 {
+			w.drainPokes()
+			return true
+		}
+		var b [1]byte
+		if n, err := unix.Read(fd, b[:]); err != nil || n == 0 {
+			return false // the terminal is gone
+		}
+		switch b[0] {
 		case 'r', 'R':
 			return true
 		case 'q', 'Q':
@@ -278,44 +430,29 @@ func (w *wrapper) waitKey(timeout time.Duration) bool {
 	}
 }
 
-func readByteTimeout(fd int, timeout time.Duration) (byte, bool) {
-	pfd := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
-	n, err := unix.Poll(pfd, int(timeout.Milliseconds()))
-	if err != nil || n == 0 || pfd[0].Revents&unix.POLLIN == 0 {
-		return 0, false
+func (w *wrapper) drainPokes() {
+	var b [16]byte
+	for {
+		if n, err := unix.Read(w.pokeR, b[:]); err != nil || n <= 0 {
+			return
+		}
 	}
-	var buf [1]byte
-	m, err := unix.Read(fd, buf[:])
-	if err != nil || m == 0 {
-		return 0, false
-	}
-	return buf[0], true
 }
 
 func (w *wrapper) printf(format string, args ...any) {
 	fmt.Printf("\r\n\x1b[7m[phoned]\x1b[0m "+format+"\r\n", args...)
 }
 
-func exitDesc(code int, sig string) string {
-	if sig != "" {
-		return "terminated by signal " + sig
+func expandHome(dir string) string {
+	if dir == "" || dir == "~" {
+		return config.Home()
 	}
-	if code == 0 {
-		return "exited cleanly (code 0)"
+	if rest, ok := strings.CutPrefix(dir, "~/"); ok {
+		return filepath.Join(config.Home(), rest)
 	}
-	return fmt.Sprintf("\x1b[31mcrashed (code %d)\x1b[0m", code)
+	return dir
 }
 
-func boolToExit(crashed bool) int {
-	if crashed {
-		return 1
-	}
-	return 0
-}
-
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

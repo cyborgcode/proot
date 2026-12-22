@@ -1,0 +1,11 @@
+{
+  "name": "Memos", "version": "0.31.0", "category": "Everyday", "order": 20,
+  "tagline": "Quick notes that live on your server",
+  "about": "Write notes like short posts: Markdown, tags, checklists, photos and search. Made to work well on a phone.",
+  "notes": ["The first time, it asks you to create an account. It stays on your server."],
+  "size": "65 MB", "homepage": "https://usememos.com",
+  "keeps": "Your notes stay in ~/Memos.",
+  "icon": "note", "color": "#1f9d76", "kind": "web", "autorestart": "on-crash",
+  "cmd": "mkdir -p \"$HOME/Memos\"; exec \"$APP_DIR/memos\" --unix-sock \"$APP_SOCK\" --data \"$HOME/Memos\"",
+  "web": "unix:$APP_SOCK"
+}

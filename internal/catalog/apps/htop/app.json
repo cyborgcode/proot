@@ -1,0 +1,8 @@
+{
+  "name": "htop", "version": "1", "category": "Terminal", "order": 90,
+  "tagline": "See what every process is doing",
+  "about": "The classic process viewer: sort by processor or memory, search, and end processes.",
+  "notes": ["On a phone, Android only lets it see your own programs."],
+  "size": "1 MB", "homepage": "https://htop.dev",
+  "icon": "gauge", "color": "#3f7f4c", "kind": "terminal", "cmd": "exec htop"
+}

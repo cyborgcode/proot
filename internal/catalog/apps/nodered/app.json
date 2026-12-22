@@ -1,0 +1,10 @@
+{
+  "name": "Node-RED", "version": "5.0.12", "category": "Build", "order": 70,
+  "tagline": "Automate things by connecting blocks",
+  "about": "Draw flows that react to events: watch a web page, call an API, control smart home devices, send yourself a message.",
+  "size": "130 MB, plus 210 MB for Node.js", "homepage": "https://nodered.org",
+  "keeps": "Your flows stay in ~/Node-RED.",
+  "icon": "flow", "color": "#a8322d", "kind": "web", "autorestart": "on-crash",
+  "cmd": "exec node \"$APP_DIR/node_modules/node-red/red.js\" --settings \"$APP_DIR/settings.js\" --userDir \"$HOME/Node-RED\"",
+  "web": "unix:$APP_SOCK"
+}

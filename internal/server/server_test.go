@@ -1,0 +1,374 @@
+package server
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/gorilla/websocket"
+
+	"phoned/internal/runner"
+)
+
+// The agent launches its own binary as the wrapper, which here is this test.
+func TestMain(m *testing.M) {
+	if len(os.Args) > 5 && os.Args[1] == "run" {
+		os.Setenv("PHONED_DIR", os.Args[5])
+		os.Exit(runner.Main(os.Args[3], len(os.Args) > 6))
+	}
+	os.Exit(m.Run())
+}
+
+type phoned struct {
+	t   *testing.T
+	s   *Server
+	url string
+}
+
+// start runs a phoned with a state folder and a tmux server of its own.
+func start(t *testing.T) *phoned {
+	t.Helper()
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("needs tmux")
+	}
+	dir, err := os.MkdirTemp("", "ph") // short: socket paths have a limit
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PHONED_DIR", dir+"/p")
+	t.Setenv("TMUX_TMPDIR", dir)
+	t.Setenv("TMUX", "")
+	os.Unsetenv("TMUX")
+	t.Setenv("HOME", dir)
+	s, err := New(Options{Listen: "127.0.0.1:0", AppPorts: [2]int{20000, 60000}, Version: "test",
+		Web: fstest.MapFS{"index.html": {Data: []byte(`<script src="js/a.js"></script>`)}, "js/a.js": {Data: []byte("let a = 1;")}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go s.hub.run()
+	srv := httptest.NewServer(s.routes())
+	t.Cleanup(func() {
+		srv.Close()
+		exec.Command("tmux", "kill-server").Run()
+		time.Sleep(200 * time.Millisecond)
+		os.RemoveAll(dir)
+	})
+	return &phoned{t, s, srv.URL}
+}
+
+func (p *phoned) call(method, path string, in any, out any) int {
+	p.t.Helper()
+	b, _ := json.Marshal(in)
+	req, _ := http.NewRequest(method, p.url+path, bytes.NewReader(b))
+	req.Header.Set("Authorization", "Bearer "+p.s.token)
+	r, err := http.DefaultClient.Do(req)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	defer r.Body.Close()
+	if out != nil {
+		json.NewDecoder(r.Body).Decode(out)
+	}
+	return r.StatusCode
+}
+
+type appInfo struct {
+	ID, Status, Line string
+	Restarts         int
+	HasWindow        bool `json:"has_window"`
+}
+
+func (p *phoned) app(id string) appInfo {
+	var st struct{ Apps []appInfo }
+	p.call("GET", "/api/status", nil, &st)
+	for _, a := range st.Apps {
+		if a.ID == id {
+			return a
+		}
+	}
+	return appInfo{}
+}
+
+func (p *phoned) wait(what string, ok func() bool) {
+	p.t.Helper()
+	for end := time.Now().Add(8 * time.Second); time.Now().Before(end); time.Sleep(40 * time.Millisecond) {
+		if ok() {
+			return
+		}
+	}
+	p.t.Fatalf("timed out: %s", what)
+}
+
+func (p *phoned) status(id, want string) {
+	p.t.Helper()
+	p.wait(id+" to be "+want+", is "+p.app(id).Status, func() bool { return p.app(id).Status == want })
+}
+
+type terminal struct {
+	*websocket.Conn
+	screen  strings.Builder
+	history string
+	ended   bool
+}
+
+func (p *phoned) terminal(where string) *terminal {
+	p.t.Helper()
+	c, _, err := websocket.DefaultDialer.Dial(strings.Replace(p.url, "http", "ws", 1)+"/api/term?cols=80&rows=24&token="+p.s.token+"&"+where, nil)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	p.t.Cleanup(func() { c.Close() })
+	return &terminal{Conn: c}
+}
+
+// until reads until ok says so or a few seconds pass.
+func (tm *terminal) until(ok func() bool) bool {
+	for !ok() {
+		tm.SetReadDeadline(time.Now().Add(6 * time.Second))
+		kind, b, err := tm.ReadMessage()
+		switch {
+		case err != nil:
+			return false
+		case kind == websocket.TextMessage:
+			tm.ended = tm.ended || strings.Contains(string(b), `"exit"`)
+		case b[0] == frameHistory:
+			tm.history = string(b[2:])
+		default:
+			tm.screen.Write(b[1:])
+		}
+	}
+	return true
+}
+func (tm *terminal) shows(s string) bool {
+	return tm.until(func() bool { return strings.Contains(tm.screen.String(), s) })
+}
+func (tm *terminal) keys(s string) { tm.WriteMessage(websocket.BinaryMessage, []byte(s)) }
+
+func TestAppLifecycle(t *testing.T) {
+	p := start(t)
+	// sh stays the parent of sleep, like "cd x && node server.js": stopping
+	// has to reach the child too.
+	mark := fmt.Sprintf("86%d", os.Getpid())
+	children := func() int {
+		out, _ := exec.Command("pgrep", "-fc", "^sleep "+mark).Output()
+		var n int
+		fmt.Sscan(string(out), &n)
+		return n
+	}
+	if c := p.call("POST", "/api/apps", map[string]any{"name": "My Bot", "cmd": "echo ready; sleep " + mark + "; echo after", "autorestart": "on-crash"}, nil); c != 201 {
+		t.Fatalf("create: %d", c)
+	}
+	p.status("my-bot", "running")
+	p.wait("output", func() bool { return p.app("my-bot").Line == "ready" })
+
+	p.call("POST", "/api/apps/my-bot/action", map[string]string{"action": "stop"}, nil)
+	p.status("my-bot", "stopped")
+	p.wait("children to end", func() bool { return children() == 0 })
+	if a := p.app("my-bot"); !a.HasWindow {
+		t.Error("stopping closed the window with the output")
+	}
+
+	p.call("POST", "/api/apps/my-bot/action", map[string]string{"action": "start"}, nil)
+	p.status("my-bot", "running")
+	for range 6 { // more than the crash-loop limit: these aren't crashes
+		p.call("POST", "/api/apps/my-bot/action", map[string]string{"action": "restart"}, nil)
+		p.wait("restart", func() bool { return children() == 1 && p.app("my-bot").Status == "running" })
+	}
+	if a := p.app("my-bot"); a.Restarts != 0 {
+		t.Errorf("restarting by hand counted as %d automatic restarts", a.Restarts)
+	}
+	if c := p.call("GET", "/api/apps/my-bot/crash", nil, nil); c != 404 {
+		t.Error("restarting by hand left a crash log")
+	}
+
+	// Ctrl-C in its terminal ends the app but not its window.
+	tm := p.terminal("app=my-bot")
+	tm.shows("ready")
+	tm.keys("\x03")
+	if !tm.shows("interrupted") {
+		t.Errorf("after ctrl-c: %q", tm.screen.String())
+	}
+	p.status("my-bot", "stopped")
+
+	p.call("DELETE", "/api/apps/my-bot", nil, nil)
+	if !tm.until(func() bool { return tm.ended }) {
+		t.Error("removing the app didn't end its terminal")
+	}
+}
+
+func TestCrash(t *testing.T) {
+	p := start(t)
+	p.call("POST", "/api/apps", map[string]any{"name": "boom", "cmd": "echo last words; exit 3"}, nil)
+	p.status("boom", "crashed")
+	req, _ := http.NewRequest("GET", p.url+"/api/apps/boom/crash", nil)
+	req.Header.Set("Authorization", "Bearer "+p.s.token)
+	r, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := io.ReadAll(r.Body); !strings.Contains(string(b), "last words") {
+		t.Errorf("crash log: %q", b)
+	}
+	// A terminal app that ends normally closes, like any app.
+	p.call("POST", "/api/apps", map[string]any{"name": "quick", "cmd": "sleep .2", "kind": "terminal"}, nil)
+	p.status("quick", "exited")
+	p.wait("window to close", func() bool { return !p.app("quick").HasWindow })
+}
+
+// A reboot takes tmux and everything in it down at once. That's not a crash,
+// and one request brings back what was running, and only that.
+func TestReboot(t *testing.T) {
+	p := start(t)
+	for _, n := range []string{"one", "two", "off"} {
+		p.call("POST", "/api/apps", map[string]any{"name": n, "cmd": "sleep 300"}, nil)
+		p.status(n, "running")
+	}
+	p.call("POST", "/api/apps/off/action", map[string]string{"action": "stop"}, nil)
+	p.status("off", "stopped")
+	exec.Command("tmux", "kill-server").Run()
+	p.status("one", "killed")
+	p.status("two", "killed")
+	p.status("off", "stopped")
+	var r struct{ Restarted []string }
+	p.call("POST", "/api/restart-killed", nil, &r)
+	if got := strings.Join(r.Restarted, " "); got != "one two" {
+		t.Errorf("restarted %q", got)
+	}
+	p.status("one", "running")
+	p.status("two", "running")
+}
+
+func TestTerminal(t *testing.T) {
+	p := start(t)
+	var win struct{ ID string }
+	p.call("POST", "/api/windows", nil, &win)
+	tm := p.terminal("window=" + win.ID)
+	tm.keys("PS1='>'; echo $((40+2))-héllo\r")
+	if !tm.shows("42-héllo") {
+		t.Fatalf("screen: %q", tm.screen.String())
+	}
+	// tmux skips most of a burst, but the scrollback has to have it all.
+	tm.keys("seq 1 1000\r")
+	tm.shows("1000")
+	for try := 0; try < 20 && !strings.Contains(tm.history, "\r\n977"); try++ {
+		tm.history = ""
+		tm.WriteJSON(termMsg{T: "history"})
+		tm.until(func() bool { return tm.history != "" })
+	}
+	for _, n := range []string{"\r\n1\r\n2\r\n", "\r\n500\r\n501\r\n"} {
+		if !strings.Contains(tm.history, n) {
+			t.Errorf("scrollback has a hole at %q", n)
+		}
+	}
+	// Two viewers share a window, and leaving doesn't leave anything behind.
+	other := p.terminal("window=" + win.ID)
+	other.keys("echo sha''red\r")
+	if !tm.shows("shared") {
+		t.Error("second viewer's typing isn't visible in the first")
+	}
+	tm.Close()
+	other.Close()
+	p.wait("views to be cleaned up", func() bool {
+		out, _ := exec.Command("tmux", "list-sessions").Output()
+		return !strings.Contains(string(out), "phoned-view")
+	})
+	last := p.terminal("window=" + win.ID)
+	last.keys("exit\r")
+	if !last.until(func() bool { return last.ended }) {
+		t.Error("closing the shell didn't end the terminal")
+	}
+	if c := p.call("GET", "/api/term?window=@0;kill-server", nil, nil); c != 400 {
+		t.Errorf("made-up window id: %d", c)
+	}
+}
+
+func TestOpenWebApp(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("needs python3")
+	}
+	p := start(t)
+	port := 20000 + os.Getpid()%20000
+	p.call("POST", "/api/apps", map[string]any{"name": "site", "kind": "web", "web": fmt.Sprint(port), "start": false,
+		"cmd": "echo it works > index.html; exec python3 -m http.server $PORT --bind 127.0.0.1"}, nil)
+	// Opening starts it and waits until there is something to see.
+	var o struct {
+		Ready  bool
+		Port   int
+		Ticket string
+	}
+	p.call("POST", "/api/apps/site/open", nil, &o)
+	if !o.Ready {
+		t.Fatalf("not ready: %+v, app %+v", o, p.app("site"))
+	}
+	jar, _ := cookiejar.New(nil)
+	c := &http.Client{Jar: jar}
+	r, err := c.Get(fmt.Sprintf("http://127.0.0.1:%d/__phoned/enter?k=%s&to=/", o.Port, o.Ticket))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := io.ReadAll(r.Body); string(b) != "it works\n" {
+		t.Errorf("page: %d %q", r.StatusCode, b)
+	}
+	// One that ends early is reported quickly instead of after a timeout.
+	p.call("POST", "/api/apps", map[string]any{"name": "broken", "kind": "web", "web": "1", "cmd": "exit 1", "start": false}, nil)
+	began := time.Now()
+	p.call("POST", "/api/apps/broken/open", nil, &o)
+	if o.Ready || time.Since(began) > 6*time.Second {
+		t.Errorf("broken app: ready=%v after %s", o.Ready, time.Since(began))
+	}
+}
+
+func TestAuthAndValidation(t *testing.T) {
+	p := start(t)
+	for _, path := range []string{"/api/status", "/api/settings", "/api/store", "/api/events", "/api/term?window=@1", "/api/status?token=" + p.s.token} {
+		r, err := http.Get(p.url + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.StatusCode != 401 {
+			t.Errorf("%s without a token: %d", path, r.StatusCode)
+		}
+	}
+	for _, bad := range []map[string]any{
+		{"name": "", "cmd": "x"}, {"name": "x"}, {"name": "x", "cmd": "x", "autorestart": "maybe"}, {"name": "x", "cmd": "x", "kind": "web"},
+		{"name": "x", "cmd": "x", "web": "nope"}, {"name": "x", "cmd": "x", "schedule": "often"}, {"name": "x", "cmd": "x", "color": "red;"},
+		{"name": "x", "cmd": "x", "env": map[string]string{"A B": "1"}},
+	} {
+		if c := p.call("POST", "/api/apps", bad, nil); c != 400 {
+			t.Errorf("%v: %d", bad, c)
+		}
+	}
+	// Files are named by content, so browsers can keep them forever.
+	r, _ := http.Get(p.url + "/")
+	page, _ := io.ReadAll(r.Body)
+	src := strings.Split(string(page), `"`)[1]
+	if !strings.HasPrefix(src, "js/a.js?v=") || !strings.Contains(r.Header.Get("Content-Security-Policy"), "frame-ancestors 'none'") {
+		t.Errorf("page: %s %v", page, r.Header)
+	}
+	if r, _ := http.Get(p.url + "/" + src); !strings.Contains(r.Header.Get("Cache-Control"), "immutable") {
+		t.Errorf("script caching: %v", r.Header)
+	}
+}
+
+// New apps go to the end of the home screen, whatever they're called.
+func TestHomeOrder(t *testing.T) {
+	p := start(t)
+	for _, n := range []string{"zebra", "mango", "apple"} {
+		p.call("POST", "/api/apps", map[string]any{"name": n, "cmd": "true", "start": false}, nil)
+	}
+	var st struct{ Home []string }
+	p.call("GET", "/api/settings", nil, &st)
+	if got := strings.Join(st.Home, " "); got != "zebra mango apple" {
+		t.Errorf("order: %s", got)
+	}
+}

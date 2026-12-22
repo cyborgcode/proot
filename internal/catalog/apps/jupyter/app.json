@@ -1,0 +1,10 @@
+{
+  "name": "Jupyter", "version": "4", "category": "Build", "order": 60,
+  "tagline": "Python notebooks for data and experiments",
+  "about": "JupyterLab: write and run Python in notebooks, plot results, and keep it all in ~/Notebooks.",
+  "size": "210 MB", "homepage": "https://jupyter.org",
+  "keeps": "Your notebooks stay in ~/Notebooks. Installed Python packages are removed.",
+  "icon": "notebook", "color": "#d9692c", "kind": "web", "autorestart": "on-crash",
+  "cmd": "mkdir -p \"$HOME/Notebooks\"; exec \"$APP_DIR/venv/bin/jupyter\" lab --no-browser --allow-root --ServerApp.sock=\"$APP_SOCK\" --IdentityProvider.token='' --ServerApp.allow_remote_access=True --LabApp.news_url=None --ServerApp.root_dir=\"$HOME/Notebooks\"",
+  "web": "unix:$APP_SOCK", "path": "/lab"
+}

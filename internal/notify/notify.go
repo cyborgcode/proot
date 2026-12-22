@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"strings"
-	"syscall"
 	"time"
 
 	"phoned/internal/config"
@@ -62,14 +61,14 @@ func (n *Notifier) tick(notify bool) {
 	current := map[string]bool{}
 	for _, app := range apps {
 		current[app.ID] = true
-		status := liteStatus(app.ID)
+		status := state.Inspect(app).Status
 		prev, known := n.seen[app.ID]
 		if status == prev.status {
 			continue
 		}
 		entry := appSeen{status: status, lastNotify: prev.lastNotify}
 		if notify && known && notifiable(status) {
-			if status != "crashed" || time.Since(prev.lastNotify) > crashCooldown {
+			if status != state.StatusCrashed || time.Since(prev.lastNotify) > crashCooldown {
 				title, body, prio := n.compose(app, status)
 				n.post(settings.NtfyTopic, title, body, prio)
 				entry.lastNotify = time.Now()
@@ -85,51 +84,17 @@ func (n *Notifier) tick(notify bool) {
 }
 
 func notifiable(status string) bool {
-	return status == "crashed" || status == "crashloop" || status == "killed"
-}
-
-// liteStatus mirrors the supervisor's state machine using only files and
-// pid checks — good enough to detect the three notifiable transitions.
-func liteStatus(id string) string {
-	rs, err := state.ReadRunState(id)
-	if err != nil || rs == nil {
-		return "created"
-	}
-	alive := pidAlive(rs.PID)
-	switch {
-	case rs.EndedAt == nil && alive:
-		return "running"
-	case rs.EndedAt == nil && !alive && !pidAlive(rs.WrapperPID):
-		return "killed"
-	case rs.EndedAt == nil:
-		return "running" // exit being recorded right now
-	case rs.Breaker:
-		return "crashloop"
-	case state.IsStopped(id):
-		return "stopped"
-	case rs.ExitCode != nil && *rs.ExitCode == 0 && rs.Signal == "":
-		return "exited"
-	default:
-		return "crashed"
-	}
-}
-
-func pidAlive(pid int) bool {
-	if pid <= 0 {
-		return false
-	}
-	err := syscall.Kill(pid, 0)
-	return err == nil || err == syscall.EPERM
+	return status == state.StatusCrashed || status == state.StatusCrashLoop || status == state.StatusKilled
 }
 
 func (n *Notifier) compose(app state.App, status string) (title, body, prio string) {
 	rs, _ := state.ReadRunState(app.ID)
 	switch status {
-	case "crashloop":
+	case state.StatusCrashLoop:
 		title = fmt.Sprintf("%s is crash-looping — phoned gave up", app.Name)
 		prio = "high"
-	case "killed":
-		title = fmt.Sprintf("%s was killed by the OS", app.Name)
+	case state.StatusKilled:
+		title = fmt.Sprintf("%s was closed by the system", app.Name)
 		prio = "high"
 	default:
 		title = fmt.Sprintf("%s crashed", app.Name)

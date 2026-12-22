@@ -3,154 +3,40 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-<meta name="theme-color" content="#0d1117">
+<meta name="theme-color" content="#0b0e16">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>phoned</title>
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="vendor/xterm.css">
+<link rel="apple-touch-icon" href="icon-180.png">
 <link rel="stylesheet" href="style.css">
+<!-- The terminal is the biggest download by far, so it's fetched while idle. -->
+<link rel="prefetch" id="xterm-js" as="script" href="vendor/xterm.js">
+<link rel="prefetch" id="xterm-css" as="style" href="vendor/xterm.css">
+<link rel="prefetch" id="webgl-js" as="script" href="vendor/addon-webgl.js" media="(pointer: fine)">
 </head>
 <body>
-
-<header>
-  <h1>phone<span>d</span></h1>
-  <div id="conn" class="pill off">connecting…</div>
-  <button id="btn-settings" title="Settings">⚙</button>
-  <button id="btn-add" class="primary">＋ App</button>
-</header>
-
-<div id="gate" class="hidden">
-  <h2>Locked</h2>
-  <p>Open phoned using the tokened link printed by <code>phoned serve</code>
-     (it looks like <code>http://…/#t=…</code>), or paste the token:</p>
-  <form id="gate-form"><input id="gate-token" placeholder="token" autocomplete="off">
-  <button class="primary">Unlock</button></form>
+<div id="os">
+  <main id="home" aria-label="Home screen">
+    <div id="notes" aria-live="polite"></div>
+    <button id="server" class="glass"></button>
+    <div id="pages"></div>
+    <div id="dots" hidden></div>
+    <div id="dock" class="glass"></div>
+  </main>
+  <div id="stage" hidden></div>
+  <nav id="nav" hidden aria-label="Navigation"></nav>
+  <div id="overlay"></div>
+  <div id="toasts" role="status" aria-live="polite"></div>
 </div>
-
-<div id="banner" class="hidden">
-  <div id="banner-text"></div>
-  <button id="btn-restart-killed" class="primary">Restart all</button>
-</div>
-
-<main>
-  <section>
-    <h2>Apps</h2>
-    <div id="apps"></div>
-    <div id="apps-empty" class="empty hidden">
-      No apps yet. Tap <b>＋ App</b> to run something under supervision.
-    </div>
-  </section>
-  <section id="unmanaged-section" class="hidden">
-    <h2>Other tmux windows</h2>
-    <div id="unmanaged"></div>
-  </section>
-</main>
-
-<!-- terminal overlay: #term-view stays fullscreen and opaque (blocks the
-     dashboard behind it); #term-box is the column that shrinks to the
-     visual viewport when the phone keyboard opens -->
-<div id="term-view" class="overlay hidden">
-<div id="term-box">
-  <div class="term-head">
-    <button id="term-back">‹ Back</button>
-    <div id="term-title"></div>
-    <div id="term-status" class="dot"></div>
-  </div>
-  <div id="term"></div>
-  <div class="keybar">
-    <button data-key="Escape">esc</button>
-    <button data-key="Tab">tab</button>
-    <button id="key-ctrl" class="modifier">ctrl</button>
-    <button id="key-shift" class="modifier">shift</button>
-    <button data-key="Up">▲</button>
-    <button data-key="Down">▼</button>
-    <button data-key="Left">◀</button>
-    <button data-key="Right">▶</button>
-    <button data-key="C-c" class="danger">^C</button>
-    <button id="term-menu">⋮</button>
-  </div>
-</div>
-</div>
-
-<!-- new app / adopt modal -->
-<div id="modal-add" class="overlay hidden">
-  <form class="sheet" id="form-add">
-    <h2 id="add-title">New app</h2>
-    <p id="adopt-note" class="sub hidden">Adopting can't attach to the running
-      process — it saves this app and restarts the command under supervision.</p>
-    <label>Name <input name="name" required placeholder="my-bot" autocomplete="off"></label>
-    <label>Command <textarea name="cmd" required rows="3"
-      placeholder="python3 bot.py&#10;(runs via sh -c, from the working dir)"></textarea></label>
-    <label>Working directory <input name="cwd" placeholder="~ (default)" autocomplete="off"></label>
-    <label>Auto-restart
-      <select name="autorestart">
-        <option value="off">off — I'll restart it myself</option>
-        <option value="on-crash">on crash — restart on non-zero exit</option>
-        <option value="always">always — restart even after clean exits</option>
-      </select>
-    </label>
-    <label>Schedule <input name="schedule" placeholder="0 3 * * *  (cron, optional — starts the app if it isn't running)"
-      autocomplete="off" spellcheck="false"></label>
-    <label id="adopt-takeover-row" class="check hidden">
-      <input type="checkbox" name="takeover" checked>
-      Replace the running window now (closes it and restarts under phoned)
-    </label>
-    <div class="row">
-      <button type="button" class="ghost" data-close>Cancel</button>
-      <button type="submit" class="primary" id="add-submit">Create &amp; start</button>
-    </div>
-  </form>
-</div>
-
-<!-- per-app action sheet -->
-<div id="modal-app" class="overlay hidden">
-  <div class="sheet" id="sheet-app">
-    <h2 id="sheet-title"></h2>
-    <div id="sheet-sub" class="sub"></div>
-    <div class="actions" id="sheet-actions"></div>
-    <label>Auto-restart
-      <select id="sheet-autorestart">
-        <option value="off">off</option>
-        <option value="on-crash">on crash</option>
-        <option value="always">always</option>
-      </select>
-    </label>
-    <div class="row">
-      <button type="button" class="ghost" data-close>Close</button>
-    </div>
-  </div>
-</div>
-
-<!-- settings -->
-<div id="modal-settings" class="overlay hidden">
-  <form class="sheet" id="form-settings">
-    <h2>Settings</h2>
-    <label>ntfy topic for crash alerts
-      <input name="ntfy_topic" placeholder="my-phoned-alerts  (or a full https://… URL)"
-        autocomplete="off" spellcheck="false">
-    </label>
-    <p class="sub">phoned will push a notification when an app crashes, enters a
-      crash loop, or is killed by the OS. Get the <a href="https://ntfy.sh"
-      target="_blank" rel="noreferrer">ntfy app</a>, subscribe to the same topic,
-      done. Leave empty to disable.</p>
-    <div class="row">
-      <button type="button" class="ghost" data-close>Cancel</button>
-      <button type="submit" class="primary">Save</button>
-    </div>
-  </form>
-</div>
-
-<!-- crash log -->
-<div id="modal-crash" class="overlay hidden">
-  <div class="sheet wide">
-    <h2>Last words</h2>
-    <pre id="crash-text"></pre>
-    <div class="row"><button type="button" class="ghost" data-close>Close</button></div>
-  </div>
-</div>
-
-<script src="vendor/xterm.js"></script>
-<script src="vendor/addon-fit.js"></script>
-<script src="app.js"></script>
+<!-- demo -->
+<script defer src="js/core.js"></script>
+<script defer src="js/shell.js"></script>
+<script defer src="js/terminal.js"></script>
+<script defer src="js/home.js"></script>
+<script defer src="js/apps.js"></script>
+<script defer src="js/main.js"></script>
 </body>
 </html>

@@ -1,0 +1,8 @@
+{
+  "name": "Commander", "version": "1", "category": "Terminal", "order": 100,
+  "tagline": "Two-pane file manager for the terminal",
+  "about": "Midnight Commander: copy, move and edit files with the keyboard, side by side. Fast even on a slow connection.",
+  "size": "8 MB", "homepage": "https://midnight-commander.org",
+  "keeps": "Your files are not touched.",
+  "icon": "columns", "color": "#4d5fae", "kind": "terminal", "cmd": "exec mc"
+}

@@ -1,6 +1,7 @@
-// Package procstat samples CPU and memory for an app's whole process
-// subtree from /proc. The app's recorded pid is `sh -c ...`; the real work
-// usually happens in its descendants, so single-pid numbers would lie.
+// Package procstat answers questions about processes from /proc: is this
+// still the process we started, what does its whole subtree cost, and how
+// do we signal all of it. The app's recorded pid is `sh -c ...`; the real
+// work usually happens in its descendants, so acting on one pid would lie.
 package procstat
 
 import (
@@ -8,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -18,8 +20,88 @@ const clockTicks = 100
 
 type proc struct {
 	pid, ppid int
+	start     uint64 // jiffies after boot; with pid, identifies a process
+	zombie    bool
 	jiffies   uint64 // utime + stime
 	rssPages  int64
+}
+
+// read parses one /proc/<pid>/stat.
+func read(pid int) (proc, bool) {
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		return proc{}, false
+	}
+	s := string(b)
+	// comm may contain spaces/parens: fields resume after the last ')'.
+	i := strings.LastIndexByte(s, ')')
+	if i < 0 || i+2 > len(s) {
+		return proc{}, false
+	}
+	// f[n] is field n+3 of proc(5): state, ppid, ... utime, stime, starttime, rss
+	f := strings.Fields(s[i+2:])
+	if len(f) < 22 {
+		return proc{}, false
+	}
+	ppid, _ := strconv.Atoi(f[1])
+	ut, _ := strconv.ParseUint(f[11], 10, 64)
+	st, _ := strconv.ParseUint(f[12], 10, 64)
+	start, _ := strconv.ParseUint(f[19], 10, 64)
+	rss, _ := strconv.ParseInt(f[21], 10, 64)
+	return proc{pid: pid, ppid: ppid, start: start, zombie: f[0] == "Z",
+		jiffies: ut + st, rssPages: rss}, true
+}
+
+// StartTime returns the kernel start time of pid, or 0 if it is gone.
+func StartTime(pid int) uint64 {
+	p, _ := read(pid)
+	return p.start
+}
+
+// Alive reports whether pid is still the process that started at start.
+// Pids are reused, quickly so after a reboot, and a stale pid that now
+// belongs to someone else must not make a dead app look alive (or get a
+// stranger killed). start 0 means unknown and skips that check.
+func Alive(pid int, start uint64) bool {
+	if pid <= 0 {
+		return false
+	}
+	p, ok := read(pid)
+	return ok && !p.zombie && (start == 0 || p.start == start)
+}
+
+// Proc identifies one process.
+type Proc struct {
+	PID   int
+	Start uint64
+}
+
+// Tree returns root and all its descendants, root first.
+func Tree(root int) []Proc {
+	var out []Proc
+	for _, p := range subtree(scan(), root) {
+		out = append(out, Proc{p.pid, p.start})
+	}
+	return out
+}
+
+// Signal delivers sig to every process in procs that is still the same one.
+func Signal(procs []Proc, sig syscall.Signal) {
+	for _, p := range procs {
+		if Alive(p.PID, p.Start) {
+			syscall.Kill(p.PID, sig)
+		}
+	}
+}
+
+// AnyAlive reports whether at least one of procs is still running.
+func AnyAlive(procs []Proc) bool {
+	for _, p := range procs {
+		if Alive(p.PID, p.Start) {
+			return true
+		}
+	}
+	return false
 }
 
 // scan reads every /proc/<pid>/stat once. One pass serves all apps.
@@ -34,26 +116,9 @@ func scan() map[int]proc {
 		if err != nil {
 			continue
 		}
-		b, err := os.ReadFile("/proc/" + e.Name() + "/stat")
-		if err != nil {
-			continue
+		if p, ok := read(pid); ok {
+			procs[pid] = p
 		}
-		s := string(b)
-		// comm may contain spaces/parens: fields resume after the last ')'.
-		i := strings.LastIndexByte(s, ')')
-		if i < 0 || i+2 > len(s) {
-			continue
-		}
-		f := strings.Fields(s[i+2:])
-		// After comm+state: f[1]=ppid f[11]=utime f[12]=stime f[21]=rss
-		if len(f) < 22 {
-			continue
-		}
-		ppid, _ := strconv.Atoi(f[1])
-		ut, _ := strconv.ParseUint(f[11], 10, 64)
-		st, _ := strconv.ParseUint(f[12], 10, 64)
-		rss, _ := strconv.ParseInt(f[21], 10, 64)
-		procs[pid] = proc{pid: pid, ppid: ppid, jiffies: ut + st, rssPages: rss}
 	}
 	return procs
 }

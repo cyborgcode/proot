@@ -1,12 +1,12 @@
 name: demo
 
-# Publishes the web UI to GitHub Pages with a simulated agent
-# (web/demo-mock.js) so anyone can try the dashboard without installing.
+# Publishes the web UI to GitHub Pages with a pretend server in front of it
+# (web/demo-mock.js), so anyone can try it without installing anything.
 
 on:
   push:
     branches: ["main", "claude/brainstorm-idea-rw7rba"]
-    paths: ["web/**", ".github/workflows/demo.yml"]
+    paths: ["web/**", "internal/catalog/apps/**", "scripts/build-demo.sh", ".github/workflows/demo.yml"]
   workflow_dispatch:
 
 permissions:
@@ -27,13 +27,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build demo site
-        run: |
-          mkdir -p _site
-          cp -r web/* _site/
-          # activate demo mode: load the mock agent before the app
-          sed -i 's|<script src="app.js"></script>|<script src="demo-mock.js"></script>\n<script src="app.js"></script>|' _site/index.html
-          # PWA start_url must be relative under the /proot/ subpath
-          sed -i 's|"start_url": "/"|"start_url": "./"|' _site/manifest.json
+        run: scripts/build-demo.sh _site
       - uses: actions/configure-pages@v5
         with:
           enablement: true

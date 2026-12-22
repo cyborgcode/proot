@@ -1,0 +1,10 @@
+{
+  "name": "Files", "version": "2.63.23", "category": "Everyday", "order": 10,
+  "tagline": "Browse, upload, share and edit your files",
+  "about": "File Browser shows everything in your home folder. Upload from any device, download, rename, preview photos and video, and edit text files in place.",
+  "size": "35 MB", "homepage": "https://filebrowser.org",
+  "keeps": "Your files are not touched.",
+  "icon": "folder", "color": "#2f73e0", "kind": "web", "autorestart": "on-crash",
+  "cmd": "exec \"$APP_DIR/filebrowser\" -d \"$APP_DIR/filebrowser.db\" --root \"$HOME\" --socket \"$APP_SOCK\"",
+  "web": "unix:$APP_SOCK"
+}

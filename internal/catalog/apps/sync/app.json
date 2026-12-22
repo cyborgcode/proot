@@ -1,0 +1,11 @@
+{
+  "name": "Syncthing", "version": "2.2.0", "category": "Everyday", "order": 40,
+  "tagline": "Keep folders in sync between your devices",
+  "about": "Pick folders and they stay the same on your server, phone and computers. Devices talk to each other directly and encrypted, with no cloud in between.",
+  "notes": ["Install Syncthing on your other devices too, then connect them by scanning a code."],
+  "size": "35 MB", "homepage": "https://syncthing.net",
+  "keeps": "Your synced folders stay. This device's pairing with others is removed.",
+  "icon": "sync", "color": "#1689b5", "kind": "web", "autorestart": "on-crash",
+  "cmd": "exec \"$APP_DIR/syncthing\" serve --no-browser --no-upgrade --home \"$APP_DIR/data\" --gui-address \"unix://$APP_SOCK\"",
+  "web": "unix:$APP_SOCK"
+}
