@@ -1,0 +1,53 @@
+/* The page of the app Online, in the colours of phoned (web/style.css). */
+:root {
+  --bg: #0b0e16; --panel: #131824; --panel2: #1b2130; --line: #273044;
+  --fg: #e9ecf4; --dim: #9aa4ba; --accent: #7aa5ff; --solid: #2f6bea;
+  --ok: #57cf95; --bad: #ff7a7a;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; margin: 0; -webkit-tap-highlight-color: transparent; }
+[hidden] { display: none !important; }
+body { background: var(--bg); color: var(--fg); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-text-size-adjust: 100%; padding: 16px 14px calc(28px + env(safe-area-inset-bottom, 0px)); }
+main { max-width: 600px; margin: auto; display: grid; gap: 14px; }
+section { background: var(--panel); border-radius: 20px; padding: 18px; display: grid; gap: 14px; justify-items: start; }
+section > * { max-width: 100%; }
+h1 { font-size: 19px; letter-spacing: -.01em; }
+p, li { color: #c5cde0; text-wrap: pretty; }
+b { color: var(--fg); font-weight: 600; }
+small { font-size: 13px; color: var(--dim); }
+a { color: var(--accent); }
+ol { padding: 0; list-style: none; counter-reset: n; display: grid; gap: 16px; width: 100%; }
+li { counter-increment: n; display: grid; gap: 9px; padding-left: 36px; position: relative; }
+li::before { content: counter(n); position: absolute; left: 0; top: -1px; width: 24px; height: 24px; border-radius: 50%; background: var(--panel2); color: var(--fg); font-size: 13px; font-weight: 600; display: grid; place-items: center; }
+
+button, .button { font: inherit; font-weight: 550; color: var(--fg); background: var(--panel2); border: 0; border-radius: 11px; padding: 9px 15px; min-height: 42px; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; touch-action: manipulation; text-decoration: none; }
+button:active, .button:active { filter: brightness(1.25); }
+button:disabled { opacity: .6; cursor: default; }
+.primary { background: var(--solid); color: #fff; }
+.danger { color: var(--bad); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+
+.copy { display: flex; gap: 8px; width: 100%; }
+.copy input { flex: 1; min-width: 0; font: 14px/1.4 ui-monospace, "Roboto Mono", Menlo, monospace; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 11px; padding: 10px 12px; text-overflow: ellipsis; }
+.copy button { flex: none; min-width: 84px; }
+.qr { width: 208px; max-width: 100%; border-radius: 14px; image-rendering: pixelated; display: block; }
+
+.wait, .fine { display: flex; gap: 11px; align-items: center; color: var(--fg); }
+.wait::before { content: ""; flex: none; width: 18px; height: 18px; border-radius: 50%; border: 3px solid #ffffff2b; border-top-color: var(--accent); animation: spin .8s linear infinite; }
+.fine::before { content: ""; flex: none; width: 10px; height: 10px; margin: 4px; border-radius: 50%; background: var(--ok); }
+@keyframes spin { to { rotate: 1turn; } }
+.warn { background: #3a2f17; color: #ffe2ac; border-radius: 13px; padding: 11px 13px; }
+
+label { display: flex; gap: 14px; align-items: center; width: 100%; padding-top: 14px; border-top: 1px solid var(--line); cursor: pointer; }
+label > span { flex: 1; display: grid; gap: 2px; }
+label b { font-weight: 550; }
+input[type="checkbox"] { appearance: none; flex: none; width: 48px; height: 29px; border-radius: 99px; background: #3a445c; position: relative; cursor: pointer; transition: background .15s; }
+input[type="checkbox"]::before { content: ""; position: absolute; inset: 3px auto auto 3px; width: 23px; height: 23px; border-radius: 50%; background: #fff; transition: translate .15s; }
+input[type="checkbox"]:checked { background: var(--solid); }
+input[type="checkbox"]:checked::before { translate: 19px; }
+details { display: grid; width: 100%; }
+summary { cursor: pointer; color: var(--accent); }
+details[open] > :not(summary) { margin-top: 9px; }
+#oops { position: fixed; left: 14px; right: 14px; bottom: calc(14px + env(safe-area-inset-bottom, 0px)); max-width: 480px; margin: auto; background: #ffd9d9; color: #5c1019; border-radius: 16px; padding: 11px 17px; font-weight: 550; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } .wait::before { animation-duration: 3s; } }

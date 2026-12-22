@@ -69,13 +69,16 @@ func run(args ...string) (string, error) {
 	return s, nil
 }
 
-// nothingOpen recognizes the ways tmux says that it isn't running, or that it
-// has no session. It normally quits with its last window, but it waits for its
-// clients to leave. When one of them hangs it stays like that, and then only
-// a new session gets it going again.
+// nothingOpen recognizes the ways tmux says that it isn't running, that it
+// quit in the middle of this very call, or that it has no session. It normally
+// quits with its last window, but it waits for its clients to leave. When one
+// of them hangs it stays like that, and then only a new session gets it going
+// again.
 func nothingOpen(out string) bool {
 	return strings.Contains(out, "no server running") ||
 		strings.Contains(out, "error connecting") ||
+		strings.Contains(out, "server exited") ||
+		strings.Contains(out, "lost server") ||
 		strings.Contains(out, "no sessions") ||
 		strings.Contains(out, "no current target")
 }

@@ -35,7 +35,7 @@ browser ──── HTTP, WebSocket ──── phoned serve ──── apps
 
 | Where | What it does |
 |---|---|
-| `main.go` | `phoned serve`, `phoned version`, and `phoned run`, which only tmux calls |
+| `main.go` | `phoned serve`, `phoned version`, and two that only tmux calls: `phoned run` and `phoned online` |
 | `internal/server` | The API, live updates (`hub.go`), terminals (`term.go`) and the page's own files (`assets.go`) |
 | `internal/supervisor` | What the buttons do: start, stop, install, remove |
 | `internal/runner` | `phoned run`, the watcher around each app |
@@ -44,6 +44,7 @@ browser ──── HTTP, WebSocket ──── phoned serve ──── apps
 | `internal/tmuxctl`, `internal/view` | tmux commands, and showing a tmux window in a browser |
 | `internal/gateway` | The pages of web apps |
 | `internal/catalog` | The store: its apps and their install scripts |
+| `internal/online` | [Online](#online), the store app that makes phoned reachable from anywhere |
 | `internal/sched`, `internal/notify` | Schedules, and messages through ntfy |
 | `web/` | The page: `core.js` (connection, menus), `shell.js` (windows), `home.js`, `apps.js`, `terminal.js` |
 
@@ -146,6 +147,28 @@ An app in the store is a folder in [`internal/catalog/apps`](internal/catalog/ap
 - An update takes over the store's new command and description, except for what you changed yourself. To tell the two
   apart, phoned keeps the definition it last installed in `apps/<id>/.store.json`.
 
+### Online
+
+The app that makes phoned reachable from anywhere is in the store, but it's a part of phoned: it runs `phoned online`,
+which starts Tailscale's own program and tells it what to do. That program keeps its network to itself, so it needs
+neither root nor Android's VPN, and it changes nothing about the machine.
+
+There are two ways in, on different ports:
+
+- **Home** is phoned and its web apps, under the same port numbers as at home but with https. Only devices in the owner's
+  Tailscale network get there, and they need the token all the same.
+- **The door** is port 443, the only one that can be open to the internet, because that's where Claude comes from. It is
+  open only after the owner has tapped Connect Claude and allowed it at Tailscale. It has one address, `/mcp`, and wants
+  a key that's good for nothing else.
+
+Behind the door is Beeper's MCP server. Beeper's own token is good for the whole account, so it stays on the machine. The
+door takes every message apart and puts it together again: what Beeper reads is what was checked. Until the owner allows
+more, only tools with a name like `search_chats` or `get_chat` get through, and all others are answered with an
+explanation.
+
+Tailscale ties both ways to a connection that `phoned online` holds. When that ends, however it ends, they're gone. The
+names of machines with https are in public lists, so this one is called `phoned` for everybody.
+
 ## Live updates
 
 Each open page has one WebSocket. A single watcher serves all of them: every 250 ms it looks at the timestamps of two
@@ -200,7 +223,7 @@ phoned includes a terminal, so whoever gets in controls the machine.
   and the page removes it from the address bar.
 - The token, the list of apps, their sockets and what's installed can only be read by you.
 - phoned speaks plain http and leaves encryption to Tailscale, WireGuard or SSH. It shouldn't be on the open internet,
-  with or without https.
+  with or without https. The one address that [Online](#online) can open there doesn't lead to phoned.
 - Apps run as you and aren't isolated from each other. The store's downloads are checked, but an app can do whatever you
   can.
 
@@ -228,6 +251,9 @@ Things that surprised us, all of them with [proot-distro](https://github.com/ter
 
 `make test` runs real apps in a tmux server of its own: starting, crashing, stopping, installing from a pretend store,
 terminals and web pages. It was run with tmux 3.1c, 3.3a, 3.4, 3.5a and 3.6a.
+
+For Online, a small imitation plays Tailscale's program. The real one was tried against its makers' own test server, on a
+PC and under Termux's proot.
 
 Every store app's `app.json` and script is checked too. Installing them for real takes a network and a few minutes, so do
 that by hand before a new version of an app goes in.

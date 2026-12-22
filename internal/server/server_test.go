@@ -716,13 +716,14 @@ func TestOwnStoreApp(t *testing.T) {
 	p.call("PATCH", "/api/apps/hello", map[string]string{"name": "My hello"}, nil)
 
 	write("install.sh", "echo second words >words")
-	write("app.json", `{"name": "Hello again", "version": "2", "kind": "service", "cmd": "sed s/second/new/ $APP_DIR/words; sleep 60"}`)
+	// $PHONED is this very program, for apps that are part of it.
+	write("app.json", `{"name": "Hello again", "version": "2", "kind": "service", "cmd": "[ $PHONED -ef /proc/$PPID/exe ] && sed s/second/new/ $APP_DIR/words; sleep 60"}`)
 	p.wait("an update", func() bool { return p.app("hello").Update })
 	if err := install(); err != "" {
 		t.Fatal(err)
 	}
 	p.status("hello", "created")
-	if a := p.app("hello"); a.Name != "My hello" || !strings.HasPrefix(a.Cmd, "sed ") || a.Update {
+	if a := p.app("hello"); a.Name != "My hello" || !strings.Contains(a.Cmd, "sed ") || a.Update {
 		t.Errorf("updated: %+v", a)
 	}
 	p.call("POST", "/api/apps/hello/action", map[string]string{"action": "start"}, nil)
@@ -863,6 +864,20 @@ func TestName(t *testing.T) {
 	}
 	if p.call("PATCH", "/api/settings", map[string]string{"name": ""}, &st); hostName(st) == "" || hostName(st) == "localhost" {
 		t.Errorf("without a name it's called %q", hostName(st))
+	}
+}
+
+// Apps can find out where to reach phoned from the same machine.
+func TestNoteAddress(t *testing.T) {
+	p := start(t)
+	for ip, host := range map[string]string{"0.0.0.0": "127.0.0.1", "::": "127.0.0.1", "127.0.0.1": "127.0.0.1", "192.168.1.5": "192.168.1.5"} {
+		if err := p.s.noteAddress(&net.TCPAddr{IP: net.ParseIP(ip), Port: 8689}); err != nil {
+			t.Fatal(err)
+		}
+		want := config.Listening{Host: host, Port: 8689, Apps: [2]int{20000, 60000}}
+		if at, err := config.ReadListening(); err != nil || at != want {
+			t.Errorf("listening on %s: %+v, %v", ip, at, err)
+		}
 	}
 }
 

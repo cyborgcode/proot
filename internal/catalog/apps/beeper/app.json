@@ -2,10 +2,10 @@
   "name": "Beeper", "version": "0.6.9-2", "category": "Connect", "order": 110,
   "tagline": "All your chats, ready for an AI assistant",
   "about": "Runs Beeper Server, which keeps your chat networks connected and offers them to AI tools on this machine. When it starts, it shows the address to give them.",
-  "experimental": "It has been tested with a stand-in for Beeper's server, not with a real account yet, so tell us how it goes.",
   "notes": [
     "The installer asks for your Beeper email and the code it sends you, then needs your OK on another device that's signed in to Beeper.",
-    "An assistant also needs the accessToken from ~/.beeper/targets/server.json. With it, it can read all your chats. Keep approval on for sending."
+    "For Claude, get the app Online too. It gives Claude an address and a key of its own.",
+    "Other assistants on this machine need the accessToken from ~/.beeper/targets/server.json. It opens all your chats, for reading and for sending."
   ],
   "interactive": true, "size": "around 800 MB, not measured yet", "homepage": "https://developers.beeper.com/desktop-api-reference/cli",
   "keeps": "Your Beeper sign-in and the server stay in ~/.beeper.",

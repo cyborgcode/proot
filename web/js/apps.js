@@ -49,13 +49,10 @@ function webView(win) {
     if (err) return say("It didn't start", err.message, again("Try again"), output());
     if (!r.ready) return say(isUp(app()) ? "Still starting" : a.name + " stopped",
       isUp(app()) ? "It's taking longer than usual. The first start often does." : "It ended before its page was ready. Its output usually says why.", again("Try again"), output());
-    const base = `${location.protocol}//${location.hostname}:${r.port}`;
-    const url = r.url || `${base}/__phoned/enter?k=${r.ticket}&to=${encodeURIComponent(a.path || "/")}`;
+    const base = webOrigin(r.port), url = r.url || webEntry(r, a);
     if (!r.url && !(await reachable(base))) {
       if (me !== turn) return;
-      return say("This address is blocked", location.protocol === "https:"
-        ? `Web apps open on port ${r.port}, without https, which this secure page isn't allowed to show. Use phoned's plain http address over your private network.`
-        : `${a.name} is running, but port ${r.port} can't be reached from here. If you use an SSH tunnel or a firewall, let ports ${r.port} and up through as well.`, again("Try again"));
+      return say("This address is blocked", `${a.name} is running, but ${base} can't be reached from here. If you use a tunnel, a proxy or a firewall, let ports ${r.port} and up through as well.`, again("Try again"));
     }
     if (me !== turn) return;
     run = app()?.started_at;
@@ -89,11 +86,13 @@ function webView(win) {
     const r = await attempt(() => api("POST", `/api/apps/${win.id}/open`));
     if (!r?.ready || !tab) return tab?.close();
     tab.opener = null;
-    tab.location = r.url || `http://${location.hostname}:${r.port}/__phoned/enter?k=${r.ticket}&to=${encodeURIComponent(app().path || "/")}`;
+    tab.location = r.url || webEntry(r, app());
   }
 }
+/* Web apps have a port each, on the address that phoned was opened at. */
+const webOrigin = (port) => `${location.protocol}//${location.hostname}:${port}`;
+const webEntry = (r, a) => `${webOrigin(r.port)}/__phoned/enter?k=${r.ticket}&to=${encodeURIComponent(a.path || "/")}`;
 async function reachable(base) {
-  if (location.protocol === "https:") return false;
   try { return (await fetch(base + "/__phoned/ping", { signal: AbortSignal.timeout(6000) })).ok; } catch { return false; }
 }
 

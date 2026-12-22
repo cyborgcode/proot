@@ -15,7 +15,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -173,7 +172,7 @@ func UpdateSettings(fn func(*Settings)) (Settings, error) {
 		return st, err
 	}
 	fn(&st)
-	return st, writeJSONAtomic(config.SettingsFile(), st)
+	return st, config.WriteJSON(config.SettingsFile(), st)
 }
 
 // WrapperProto is bumped when the agent starts relying on wrapper behavior
@@ -287,7 +286,7 @@ func (s *Store) Upsert(app App) error {
 		apps = append(apps, app)
 	}
 	sort.Slice(apps, func(i, j int) bool { return apps[i].ID < apps[j].ID })
-	return writeJSONAtomic(config.AppsFile(), apps)
+	return config.WriteJSON(config.AppsFile(), apps)
 }
 
 // Update applies fn to a stored app. fn may veto by returning an error.
@@ -303,7 +302,7 @@ func (s *Store) Update(id string, fn func(*App) error) (App, error) {
 			if err := fn(&apps[i]); err != nil {
 				return App{}, err
 			}
-			return apps[i], writeJSONAtomic(config.AppsFile(), apps)
+			return apps[i], config.WriteJSON(config.AppsFile(), apps)
 		}
 	}
 	return App{}, fmt.Errorf("no such app: %s", id)
@@ -322,7 +321,7 @@ func (s *Store) Delete(id string) error {
 			out = append(out, a)
 		}
 	}
-	return writeJSONAtomic(config.AppsFile(), out)
+	return config.WriteJSON(config.AppsFile(), out)
 }
 
 // --- runtime state files ---
@@ -343,7 +342,7 @@ func ReadRunState(id string) (*RunState, error) {
 }
 
 func WriteRunState(rs *RunState) error {
-	return writeJSONAtomic(config.StateFile(rs.ID), rs)
+	return config.WriteJSON(config.StateFile(rs.ID), rs)
 }
 
 func RemoveRunState(id string) {
@@ -382,33 +381,4 @@ func setFlag(path string, on bool) error {
 		return err
 	}
 	return nil
-}
-
-func writeJSONAtomic(path string, v any) error {
-	b, err := json.MarshalIndent(v, "", "  ")
-	if err != nil {
-		return err
-	}
-	return writeFileAtomic(path, append(b, '\n'))
-}
-
-func writeFileAtomic(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".tmp-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Chmod(tmpName, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmpName, path)
 }

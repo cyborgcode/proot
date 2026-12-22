@@ -133,9 +133,22 @@ func (s *Server) ListenAndServe() error {
 	go notify.New(s.sup.Store).Run()
 	go sched.New(s.sup.Store, s.sup).Run()
 
-	s.welcome(os.Stdout, ln.Addr().(*net.TCPAddr))
+	at := ln.Addr().(*net.TCPAddr)
+	if err := s.noteAddress(at); err != nil {
+		log.Print(err)
+	}
+	s.welcome(os.Stdout, at)
 	srv := &http.Server{Handler: s.routes(), ReadHeaderTimeout: 20 * time.Second}
 	return srv.Serve(ln)
+}
+
+// noteAddress writes down how apps on this machine can reach the server.
+func (s *Server) noteAddress(at *net.TCPAddr) error {
+	host := at.IP.String()
+	if at.IP.IsUnspecified() {
+		host = "127.0.0.1"
+	}
+	return config.WriteJSON(config.ListenFile(), config.Listening{Host: host, Port: at.Port, Apps: s.opt.AppPorts})
 }
 
 // syncGateway brings the published web pages in line with apps.json.

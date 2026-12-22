@@ -193,6 +193,7 @@ Both `cmd` and `install.sh` can use these:
 | `$APP_SECRET` | A random password, different for every installed app. |
 | `$PORT` | The port, if `web` is just a number. |
 | `$APP_ID` | The app's id. |
+| `$PHONED` | phoned's own program. [`online`](../internal/catalog/apps/online) uses it, because it's a part of phoned. |
 
 ## How an app should behave
 

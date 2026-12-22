@@ -34,6 +34,8 @@ pretend server behind it, so tap whatever you like.
   schedule.
 - **A real terminal.** With tabs, scrollback, copy and paste, and the keys that phone keyboards don't have.
 - **Web apps in their place.** The pages of your apps open inside phoned, behind the same sign-in, on every device.
+- **From anywhere.** The app Online connects your other devices, wherever they are. It can also let Claude look things up
+  in your chats. [How that works](#open-it-from-anywhere)
 - **It looks after things.** When an app crashes you see its last words, and can get a message on your phone through
   [ntfy](https://ntfy.sh). When Android closes everything, one tap starts it all again.
 - **It's fast.** On top of your connection, a key press takes a millisecond or two. Nothing is sent while nothing
@@ -114,21 +116,51 @@ instead. That closes your apps too, but one tap brings them back.
 
 ## Open it from anywhere
 
-The easiest and safest way is [Tailscale](https://tailscale.com). Install it on the phone and on your other devices, and
-they reach each other as if they were all at home. Use the same link, with the phone's Tailscale address in it.
+Get **Online** from phoned's store and open it. It takes you through the rest:
 
-An SSH tunnel works too: `ssh -L 8689:127.0.0.1:8689 -L 8700:127.0.0.1:8700 you@server`. Each web app has a port of its
-own, from 8700 up.
+1. Sign in to [Tailscale](https://tailscale.com), a private network between your own devices. It's free for personal
+   use. Then allow the secure address, with one more tap.
+2. Install Tailscale's app on your other phone or computer, and sign in there with the same account.
+3. Open the link there, or scan its code. That's your home screen, with the terminal and all your apps.
+
+<div align="center">
+<img src="docs/online.webp" width="32%" alt="The app Online: install Tailscale on the other device, then open a link or scan its code">
+<img src="docs/claude.webp" width="32%" alt="The app Online: the address and the key for Claude, with the steps for adding them, and a switch that lets Claude send messages">
+</div>
+
+Only your own devices get in, and everything travels encrypted. On an Android phone Online leaves the VPN alone, so
+that stays free for something else.
+
+After the phone restarts, Online has to be opened again, like your other apps. Until then nobody gets in from outside,
+you included.
+
+If you'd rather do without it, an SSH tunnel works too: `ssh -L 8689:127.0.0.1:8689 -L 8700:127.0.0.1:8700 you@server`.
+Each web app has a port of its own, from 8700 up.
 
 > [!WARNING]
-> Whoever has the link controls the machine: it includes a terminal. Never open phoned's ports to the internet.
+> Whoever has the link controls the machine: it includes a terminal. Never open phoned's ports to the internet. Online
+> doesn't do that either.
+
+### Let Claude into your chats
+
+With **Beeper** from the store, your chats from WhatsApp, Signal, Telegram and others are in one place on your server.
+In Online, tap **Connect Claude**: you get an address and a key to paste into Claude's
+[connectors](https://claude.ai/customize/connectors). After that it works wherever you use Claude, Claude Duet
+included.
+
+- The address is open to the internet, because that's where Claude comes from. It leads only to Beeper, and only with
+  the key. phoned, its terminal and your other apps stay closed.
+- Claude can search and read all your chats. Sending is off until you turn it on.
+- **Disconnect Claude** closes the address right away.
 
 ## Good to know
 
 - **The token** in the link is your password. It's in `~/.phoned/token`. To get a new one, delete that file and start
   phoned again.
-- **Everything travels as plain http.** Tailscale and SSH encrypt it. Your own Wi-Fi doesn't.
-- **Behind https,** for example with a reverse proxy, web apps can't open inside phoned: browsers don't allow that.
+- **At home everything travels as plain http,** so others in the same Wi-Fi could read along. Through Online or SSH it's
+  encrypted.
+- **With a reverse proxy of your own,** pass on the ports from 8700 up as well, under the same numbers, and with https if
+  phoned has it. That's where web apps open.
 - **Debian's clock** starts out on UTC. To see your own time in logs and in the terminal:
   `apt install -y tzdata && ln -sf /usr/share/zoneinfo/Europe/Paris /etc/localtime`. Schedules always use the time where
   you wrote them.

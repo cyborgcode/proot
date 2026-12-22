@@ -2,6 +2,7 @@
 //
 //	phoned serve [--listen 127.0.0.1:8689]   start the agent + web UI
 //	phoned run --id <id> [--install]         internal: app wrapper (run by tmux)
+//	phoned online                            internal: the store app Online
 package main
 
 import (
@@ -11,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 
+	"phoned/internal/online"
 	"phoned/internal/runner"
 	"phoned/internal/server"
 	"phoned/internal/tmuxctl"
@@ -20,7 +22,7 @@ import (
 var webEmbed embed.FS
 
 const (
-	version       = "0.5.2"
+	version       = "0.6.0"
 	defaultListen = "127.0.0.1:8689" // 8689 = t-m-u-x on a phone keypad
 	defaultPorts  = "8700-8799"
 )
@@ -43,6 +45,8 @@ func main() {
 		}
 	case "run":
 		os.Exit(runner.Main(os.Args[2:]))
+	case "online":
+		os.Exit(online.Main())
 	case "version", "--version", "-v":
 		fmt.Println("phoned " + version)
 	default:

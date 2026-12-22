@@ -305,6 +305,9 @@ func (w *wrapper) runChild(app state.App, phase, line string, restarts int) resu
 	if os.Getenv("LANG")+os.Getenv("LC_ALL")+os.Getenv("LC_CTYPE") == "" {
 		cmd.Env = append(cmd.Env, "LANG=C.UTF-8") // or accents and boxes turn to junk
 	}
+	if exe, err := os.Executable(); err == nil {
+		cmd.Env = append(cmd.Env, "PHONED="+exe)
+	}
 	for k, v := range app.Vars() {
 		cmd.Env = append(cmd.Env, k+"="+v)
 	}

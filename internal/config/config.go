@@ -4,6 +4,7 @@
 //	  token              bearer token for the web UI/API
 //	  apps.json          app definitions (the only file a user should hand-edit)
 //	  config.json        settings
+//	  listen.json        where `phoned serve` answers, for apps that need to know
 //	  state/<id>.json    runtime state, written only by the `phoned run` wrapper
 //	  state/<id>.crash   last ~200 pane lines captured on a non-zero exit
 //	  state/<id>.stopped flag: user asked for this app to stay down
@@ -15,6 +16,7 @@
 package config
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 )
@@ -39,6 +41,7 @@ func Home() string {
 
 func AppsFile() string             { return filepath.Join(Dir(), "apps.json") }
 func SettingsFile() string         { return filepath.Join(Dir(), "config.json") }
+func ListenFile() string           { return filepath.Join(Dir(), "listen.json") }
 func TokenFile() string            { return filepath.Join(Dir(), "token") }
 func StateDir() string             { return filepath.Join(Dir(), "state") }
 func StateFile(id string) string   { return filepath.Join(StateDir(), id+".json") }
@@ -61,4 +64,41 @@ func EnsureDirs() error {
 		}
 	}
 	return nil
+}
+
+// Listening is where `phoned serve` can be reached from this machine.
+type Listening struct {
+	Host string `json:"host"`
+	Port int    `json:"port"`
+	Apps [2]int `json:"apps"` // the range of ports for the pages of web apps
+}
+
+// ReadListening returns what the last `phoned serve` wrote down.
+func ReadListening() (l Listening, err error) {
+	b, err := os.ReadFile(ListenFile())
+	if err == nil {
+		err = json.Unmarshal(b, &l)
+	}
+	return l, err
+}
+
+// WriteJSON replaces a file in one step, so that nobody ever reads half of it.
+func WriteJSON(path string, v any) error {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".tmp-*") // only for this user
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = tmp.Write(append(b, '\n'))
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
