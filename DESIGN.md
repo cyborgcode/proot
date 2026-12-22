@@ -220,6 +220,9 @@ Things that surprised us, all of them with [proot-distro](https://github.com/ter
   uses none of them.
 - Under proot, a process mustn't start another one while it's being closed, or it hangs. The watcher only writes files at
   that point.
+- tmux can go on without a single window. It normally quits with its last one, but it waits for its clients first, and one
+  that hangs keeps it there. Then it answers everything with `no current target`, except a request for a new session, so
+  that's what phoned makes.
 
 ## Tests
 

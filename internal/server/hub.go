@@ -120,8 +120,7 @@ func (h *hub) run() {
 	var stamp [2]time.Time
 	var lastWindows []byte
 	for {
-		n, sys, stats, windows := h.wants()
-		if n == 0 {
+		if n, _, _, _ := h.wants(); n == 0 {
 			<-h.wake
 			lastWindows = nil
 			continue
@@ -132,6 +131,8 @@ func (h *hub) run() {
 			forced = true
 		case <-tick.C:
 		}
+		// Only now: the kick may be from somebody who wants more.
+		_, sys, stats, windows := h.wants()
 		// Every write is a rename into one of these directories, which
 		// updates its timestamp: two cheap calls instead of reading it all.
 		now := [2]time.Time{modTime(config.StateDir()), modTime(config.Dir())}
@@ -159,11 +160,11 @@ func (h *hub) run() {
 		}
 		if windows && (forced || time.Since(listed) >= windowsEvery) {
 			listed = time.Now()
-			if wins, err := h.srv.freeWindows(); err == nil {
-				if msg := message("windows", map[string]any{"list": wins}); forced || !bytes.Equal(msg, lastWindows) {
-					lastWindows = msg
-					h.broadcast(msg, func(c *client) bool { return c.windows })
-				}
+			if wins, err := h.srv.freeWindows(); err != nil {
+				lastWindows = nil // whoever asked is still waiting
+			} else if msg := message("windows", map[string]any{"list": wins}); forced || !bytes.Equal(msg, lastWindows) {
+				lastWindows = msg
+				h.broadcast(msg, func(c *client) bool { return c.windows })
 			}
 		}
 	}

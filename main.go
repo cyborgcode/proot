@@ -20,7 +20,7 @@ import (
 var webEmbed embed.FS
 
 const (
-	version       = "0.5.0"
+	version       = "0.5.1"
 	defaultListen = "127.0.0.1:8689" // 8689 = t-m-u-x on a phone keypad
 	defaultPorts  = "8700-8799"
 )

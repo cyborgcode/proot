@@ -69,11 +69,15 @@ func run(args ...string) (string, error) {
 	return s, nil
 }
 
-// noServer recognizes the ways tmux says "nothing is running".
-func noServer(out string) bool {
+// nothingOpen recognizes the ways tmux says that it isn't running, or that it
+// has no session. It normally quits with its last window, but it waits for its
+// clients to leave. When one of them hangs it stays like that, and then only
+// a new session gets it going again.
+func nothingOpen(out string) bool {
 	return strings.Contains(out, "no server running") ||
 		strings.Contains(out, "error connecting") ||
-		strings.Contains(out, "no sessions")
+		strings.Contains(out, "no sessions") ||
+		strings.Contains(out, "no current target")
 }
 
 func format(fields ...string) string { return rec + strings.Join(fields, sep) + sep }
@@ -95,7 +99,7 @@ func ListWindows() ([]Window, error) {
 		"#{session_name}", "#{window_id}", "#{window_name}", "#{pane_id}", "#{pane_pid}",
 		"#{pane_current_command}", "#{pane_dead}", "#{pane_current_path}", "#{pane_start_command}"))
 	if err != nil {
-		if noServer(out) {
+		if nothingOpen(out) {
 			return nil, nil
 		}
 		return nil, err
@@ -135,9 +139,9 @@ func NewWindow(session, name, cwd string, cmd []string) (windowID string, err er
 	var out string
 	for try := 0; ; try++ {
 		out, err = run(append([]string{"new-window", "-d", "-t", "=" + session + ":"}, opts...)...)
-		if err != nil && (noServer(out) || strings.Contains(out, "can't find")) {
+		if err != nil && (nothingOpen(out) || strings.Contains(out, "can't find")) {
 			var setup []string
-			if noServer(out) {
+			if nothingOpen(out) {
 				setup = serverDefaults()
 			}
 			out, err = run(append(append(setup, "new-session", "-d", "-s", session), opts...)...)
@@ -150,7 +154,10 @@ func NewWindow(session, name, cwd string, cmd []string) (windowID string, err er
 		time.Sleep(30 * time.Millisecond)
 	}
 	if err != nil {
-		return "", err
+		if out != "" { // its own words
+			err = errors.New(out)
+		}
+		return "", fmt.Errorf("tmux couldn't open a window: %w", err)
 	}
 	id := strings.TrimSpace(out)
 	if !validWindow.MatchString(id) {

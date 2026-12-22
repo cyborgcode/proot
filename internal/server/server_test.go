@@ -19,6 +19,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/creack/pty"
 	"github.com/gorilla/websocket"
 
 	"phoned/internal/config"
@@ -563,6 +564,45 @@ func TestLastWindow(t *testing.T) {
 	}
 }
 
+// TestHungClient: tmux normally quits with its last window, but it waits for
+// its clients. When one of them hangs, it goes on without any session.
+func TestHungClient(t *testing.T) {
+	p := start(t)
+	id, err := tmuxctl.NewWindow(config.SessionName, "", "/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := exec.Command("tmux", "attach", "-t", "="+config.SessionName)
+	client.Env = append(os.Environ(), "TERM=xterm")
+	tty, err := pty.Start(client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { client.Process.Kill(); client.Wait(); tty.Close() })
+	p.wait("a client", func() bool {
+		out, _ := exec.Command("tmux", "list-clients").Output()
+		return len(out) > 0
+	})
+	client.Process.Signal(syscall.SIGSTOP)
+	if err := tmuxctl.KillWindow(id); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(500 * time.Millisecond) // it would be gone by now
+	if out, err := exec.Command("tmux", "show-options", "-g", "status").CombinedOutput(); err != nil {
+		t.Fatalf("tmux has quit, so this tests nothing: %s", out)
+	}
+
+	if wins, err := tmuxctl.ListWindows(); err != nil || len(wins) != 0 {
+		t.Errorf("windows of a tmux without sessions: %v, %v", wins, err)
+	}
+	var made struct{ ID, Error string }
+	if c := p.call("POST", "/api/windows", nil, &made); c != 201 {
+		t.Fatalf("new terminal: %d %s", c, made.Error)
+	}
+	p.call("POST", "/api/apps", map[string]any{"name": "After", "cmd": "sleep 60"}, nil)
+	p.status("after", "running")
+}
+
 // TestAdopt turns a terminal into an app that runs in the same folder.
 func TestAdopt(t *testing.T) {
 	p := start(t)
@@ -727,6 +767,32 @@ func TestAuthAndValidation(t *testing.T) {
 }
 
 // New apps go to the end of the home screen, whatever they're called.
+// TestAskAgain: the Terminal app opens a shell when it hears that there is
+// none, so it has to be told each time, even if nothing changed.
+func TestAskAgain(t *testing.T) {
+	p := start(t)
+	ws, _, err := websocket.DefaultDialer.Dial(strings.Replace(p.url, "http", "ws", 1)+"/api/events?token="+p.s.token, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	for i := range 3 {
+		ws.WriteJSON(map[string]any{"t": "want", "windows": true})
+		asked := time.Now()
+		for m := struct{ T string }{}; m.T != "windows"; {
+			ws.SetReadDeadline(asked.Add(5 * time.Second))
+			if err := ws.ReadJSON(&m); err != nil {
+				t.Fatalf("asked for the windows, time %d: %v", i+1, err)
+			}
+		}
+		if took := time.Since(asked); took > 200*time.Millisecond {
+			t.Errorf("time %d: the answer took %v", i+1, took)
+		}
+		ws.WriteJSON(map[string]any{"t": "want"})
+		time.Sleep(600 * time.Millisecond)
+	}
+}
+
 // TestPageVersion: the page reloads itself when this isn't its version.
 func TestPageVersion(t *testing.T) {
 	p := start(t)
