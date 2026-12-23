@@ -188,6 +188,9 @@ phone is slower than the computers it was made for:
 - **Sound.** By itself PJSIP would talk over Speex, which is outdated, leave out quiet parts and cut everything above
   8 kHz. The app puts Opus first and works at 48 kHz, because the crispness of a voice is up there. How many steps the
   voice model takes for a sentence depends on how fast the server turned out to be.
+- **Voices.** Ten come from one model, the British one from a second. Only the chosen one is in memory. Every voice comes
+  from recordings or a model whose licence allows it; imitations of actors or film characters stay out. The robot effect
+  is a filter over the finished sentence, so it works with every voice and takes hardly any time.
 - **PJSIP** makes the calls, and has to be compiled. Leaving out sound cards, video and rare codecs makes that a matter
   of minutes. The file that connects it to Python isn't optimized, because that takes most of the time and gains nothing.
 - **Linphone's certificate is checked.** Ringback skips that, and then anyone in between could listen in.

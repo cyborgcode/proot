@@ -27,6 +27,7 @@ from pathlib import Path
 HERE = Path(os.environ["APP_DIR"])
 ACCOUNT = HERE / "account.json"
 VOICE = HERE / "voice"  # the number of the voice that was chosen
+ROBOT = HERE / "robot"  # exists if it should sound like one
 TMP = HERE / "tmp"  # what's said in a call passes through here
 shutil.rmtree(TMP, ignore_errors=True)
 TMP.mkdir(mode=0o700)
@@ -46,7 +47,8 @@ PER_HOUR = 10    # calls, in case Claude or whoever has the key goes wild
 FORGOTTEN = 120  # seconds without a word from Claude until we hang up
 KEEP = 300       # seconds that the models stay in memory after a call
 RATE = 48000     # of the sound in calls
-VOICES = 10
+VOICES = 11
+BRITISH = 10      # the last one is a model of its own
 SAMPLE = "Hi, it's Claude. Your backup is done, and nothing needs your attention. Would you like to hear the details?"
 
 
@@ -93,12 +95,30 @@ def to_16000(sound, rate):
     return numpy.convolve(sound, soften / soften.sum(), "same")[::step].astype(numpy.float32)
 
 
+def robotic(sound, rate):
+    """A metallic touch, like a voice from a small speaker inside a machine."""
+    # Without the deepest and highest sounds, as from a small speaker.
+    waves = numpy.fft.rfft(sound)
+    pitch = numpy.fft.rfftfreq(len(sound), 1 / rate)
+    waves *= 1 / (1 + (180 / numpy.maximum(pitch, 1)) ** 4) / (1 + (pitch / 7000) ** 6)
+    sound = numpy.fft.irfft(waves, len(sound)).astype(numpy.float32)
+    # Echoes too close together to be heard as such make it sound of metal.
+    out = sound.copy()
+    for ms, part in (7, 0.5), (11, 0.35), (17, 0.2):
+        back = rate * ms // 1000
+        if back < len(sound):
+            out[back:] += part * sound[:-back]
+    # And a slight buzz.
+    hum = numpy.sin(2 * numpy.pi * 55 * numpy.arange(len(out)) / rate)
+    return (out * (0.8 + 0.2 * hum)).astype(numpy.float32)
+
+
 class Speech:
     """Speaks and understands, with models that are loaded when needed."""
 
     def __init__(self):
         self.lock = threading.Lock()
-        self.models = None
+        self.ears = self.speaker = None
         self.early = {}  # what is being prepared: text -> a future file
         self.pool = ThreadPoolExecutor(1)
         self.steps = 5  # more sound better and take longer
@@ -107,46 +127,67 @@ class Speech:
         except (OSError, ValueError):
             self.voice = 0
 
-    def choose(self, voice):
-        self.voice = voice
-        VOICE.write_text(str(voice))
+        self.robot = ROBOT.exists()
 
-    def load(self):
+    def choose(self, voice=None, robot=None):
+        if voice is not None:
+            self.voice = voice
+            VOICE.write_text(str(voice))
+        if robot is not None:
+            self.robot = robot
+            ROBOT.touch() if robot else ROBOT.unlink(missing_ok=True)
+
+    def load(self, voice=None):
+        """The models that speak and listen. Of those that speak, there's only one at a time."""
+        british = (self.voice if voice is None else voice) == BRITISH
         with self.lock:
-            if self.models is None:
-                voice, ears = HERE / "models/voice", HERE / "models/ears"
-                self.models = (
-                    sherpa_onnx.OfflineTts(sherpa_onnx.OfflineTtsConfig(model=sherpa_onnx.OfflineTtsModelConfig(
-                        supertonic=sherpa_onnx.OfflineTtsSupertonicModelConfig(
-                            duration_predictor=str(voice / "duration_predictor.int8.onnx"),
-                            text_encoder=str(voice / "text_encoder.int8.onnx"),
-                            vector_estimator=str(voice / "vector_estimator.int8.onnx"),
-                            vocoder=str(voice / "vocoder.int8.onnx"), tts_json=str(voice / "tts.json"),
-                            unicode_indexer=str(voice / "unicode_indexer.bin"), voice_style=str(voice / "voice.bin")),
-                        num_threads=2))),
-                    sherpa_onnx.OfflineRecognizer.from_moonshine(
-                        preprocessor=str(ears / "preprocess.onnx"), encoder=str(ears / "encode.int8.onnx"),
-                        uncached_decoder=str(ears / "uncached_decode.int8.onnx"),
-                        cached_decoder=str(ears / "cached_decode.int8.onnx"),
-                        tokens=str(ears / "tokens.txt"), num_threads=2))
-            return self.models
+            if self.ears is None:
+                ears = HERE / "models/ears"
+                self.ears = sherpa_onnx.OfflineRecognizer.from_moonshine(
+                    preprocessor=str(ears / "preprocess.onnx"), encoder=str(ears / "encode.int8.onnx"),
+                    uncached_decoder=str(ears / "uncached_decode.int8.onnx"),
+                    cached_decoder=str(ears / "cached_decode.int8.onnx"),
+                    tokens=str(ears / "tokens.txt"), num_threads=2)
+            if self.speaker is None or self.speaker[0] != british:
+                self.speaker = None
+                self.speaker = (british, sherpa_onnx.OfflineTts(sherpa_onnx.OfflineTtsConfig(
+                    model=self.british() if british else self.supertonic())))
+            return self.speaker[1], self.ears
+
+    @staticmethod
+    def supertonic():
+        voice = HERE / "models/voice"
+        return sherpa_onnx.OfflineTtsModelConfig(num_threads=2, supertonic=sherpa_onnx.OfflineTtsSupertonicModelConfig(
+            duration_predictor=str(voice / "duration_predictor.int8.onnx"),
+            text_encoder=str(voice / "text_encoder.int8.onnx"),
+            vector_estimator=str(voice / "vector_estimator.int8.onnx"),
+            vocoder=str(voice / "vocoder.int8.onnx"), tts_json=str(voice / "tts.json"),
+            unicode_indexer=str(voice / "unicode_indexer.bin"), voice_style=str(voice / "voice.bin")))
+
+    @staticmethod
+    def british():
+        voice = HERE / "models/british"
+        return sherpa_onnx.OfflineTtsModelConfig(num_threads=2, vits=sherpa_onnx.OfflineTtsVitsModelConfig(
+            model=str(voice / "en_GB-northern_english_male-medium.onnx"), tokens=str(voice / "tokens.txt"),
+            data_dir=str(voice / "espeak-ng-data")))
 
     def unload(self):
         with self.lock:
-            if self.models:
-                self.models = None
-                ctypes.CDLL(None).malloc_trim(0)  # or the memory stays with us, all 400 MB
+            if self.ears or self.speaker:
+                self.ears = self.speaker = None
+                ctypes.CDLL(None).malloc_trim(0)  # or the memory stays with us, all of it
 
     def prepare(self, text):
         self.early[text] = self.pool.submit(self.record, text)
 
     def record(self, text, voice=None):
         how = sherpa_onnx.GenerationConfig()
-        how.sid = self.voice if voice is None else voice
+        voice = self.voice if voice is None else voice
+        how.sid = 0 if voice == BRITISH else voice
         how.num_steps = self.steps
         how.speed = 1.05
         how.extra["lang"] = "en"
-        speaker = self.load()[0]
+        speaker = self.load(voice)[0]
         started, samples, rate = time.time(), numpy.zeros(0, numpy.float32), 44100
         if re.search(r"\w", text):  # or there is nothing to say, like in "..."
             sound = speaker.generate(text, how)
@@ -154,7 +195,10 @@ class Speech:
         took, length = time.time() - started, len(samples) / rate
         if length > 1.5:
             # As good as this server can do it without a long pause.
-            self.steps = min(8, max(4, int(self.steps * 0.3 / (took / length))))
+            if voice != BRITISH:  # which has no steps
+                self.steps = min(8, max(4, int(self.steps * 0.3 / (took / length))))
+            if self.robot:
+                samples = robotic(samples, rate)
             # Every sentence equally loud: by its louder parts, without the pauses.
             parts = samples[:len(samples) // 1024 * 1024].reshape(-1, 1024)
             loud = float(numpy.percentile(numpy.sqrt((parts ** 2).mean(axis=1)), 80))
@@ -171,7 +215,7 @@ class Speech:
 
     def sample(self, voice):
         """A recording of a voice, to choose by."""
-        path = TMP / f"sample-{voice}.wav"
+        path = TMP / f"sample-{voice}{'-robot' * self.robot}.wav"
         if not path.exists():
             os.replace(self.record(SAMPLE, voice), path)
         return path
@@ -289,7 +333,13 @@ class Phone:
             self.line = line
         self.line.log, self.line.code = [], 0
         log("Calling")
-        if self.line.place_call(answer_timeout=40):
+        try:
+            answered = self.line.place_call(answer_timeout=40)
+        except voice_agent.pj.Error as e:  # it couldn't even begin to call
+            os.remove(speech.say(words))
+            log(f"Couldn't call: {e.reason}")
+            return f"The server couldn't reach Linphone. Is it online? ({e.reason})"
+        if answered:
             log("Answered")
             return ""
         code = self.line.code
@@ -402,7 +452,8 @@ async def get_conversation() -> str:
 
 def state():
     return JSONResponse({"user": phone.user, "now": phone.now, "result": phone.result,
-                         "voice": speech.voice, "talking": phone.talking() or phone.busy > 0}, headers={"Cache-Control": "no-store"})
+                         "voice": speech.voice, "robot": speech.robot,
+                         "talking": phone.talking() or phone.busy > 0}, headers={"Cache-Control": "no-store"})
 
 
 @mcp.custom_route("/", methods=["GET"])
@@ -442,15 +493,16 @@ async def set_account(request):
 
 
 def which(value):
-    return int(value) if re.fullmatch(r"\d", str(value), re.ASCII) else None
+    return int(value) if re.fullmatch(r"\d{1,2}", str(value), re.ASCII) and int(value) < VOICES else None
 
 
 @mcp.custom_route("/voice", methods=["POST"])
 async def set_voice(request):
-    voice = which((await request.json()).get("voice"))
-    if voice is None:
+    ask = await request.json()
+    voice, robot = which(ask.get("voice")), ask.get("robot")
+    if voice is None and not isinstance(robot, bool):
         return JSONResponse({"error": "There's no such voice."}, 400)
-    speech.choose(voice)
+    speech.choose(voice, robot if isinstance(robot, bool) else None)
     return state()
 
 

@@ -1,6 +1,7 @@
 # The engine is Ringback's, and the calls themselves are made by PJSIP, which
 # nobody offers ready-made for phones. Only the parts of it that calls need get
-# compiled. Speech comes from sherpa-onnx, with the voices of Supertonic 3,
+# compiled. Speech comes from sherpa-onnx, with the voices of Supertonic 3 and a
+# volunteer from the north of England (openslr.org/83, CC BY-SA 4.0),
 # Silero to notice when somebody speaks, and Moonshine to understand it.
 need_python
 need_pkg ca-certificates bzip2
@@ -31,6 +32,8 @@ model() {
 }
 model voice "$models/tts-models/sherpa-onnx-supertonic-3-tts-int8-2026-05-11.tar.bz2" \
 	82fa96f91c4ef8abaae3a14a3f4153facf88bed821d1f7331cec2700f432c427
+model british "$models/tts-models/vits-piper-en_GB-northern_english_male-medium.tar.bz2" \
+	2bb2c1e709f58c11f17c693b3b38f500e110e7f54f2651774ec48b8d41f12c55
 model ears "$models/asr-models/sherpa-onnx-moonshine-base-en-int8.tar.bz2" \
 	21870cecaa2e44e4e2bf63e02d1072bed183ccd10284871353bd9d24dad14e5e
 [ -f models/vad.onnx ] || fetch "$models/asr-models/silero_vad.onnx" \

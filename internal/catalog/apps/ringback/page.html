@@ -39,10 +39,10 @@ button:disabled { opacity: .6; cursor: default; }
 #oops { position: fixed; left: 14px; right: 14px; bottom: calc(14px + env(safe-area-inset-bottom, 0px)); max-width: 480px; margin: auto; background: #ffd9d9; color: #5c1019; border-radius: 16px; padding: 11px 17px; font-weight: 550; }
 @media (prefers-reduced-motion: reduce) { .wait::before { animation-duration: 3s; } }
 #voices { display: grid; gap: 4px; width: 100%; }
-#voices label { display: flex; align-items: center; gap: 11px; padding: 5px 0; cursor: pointer; }
-#voices input { width: 20px; height: 20px; flex: none; accent-color: var(--solid); }
-#voices span { flex: 1; }
-#voices small { font-weight: 400; margin-left: 7px; }
+#voices label, .pick { display: flex; align-items: center; gap: 11px; padding: 5px 0; cursor: pointer; }
+#voices input, .pick input { width: 20px; height: 20px; flex: none; accent-color: var(--solid); }
+#voices span, .pick span { flex: 1; }
+label span small { font-weight: 400; margin-left: 7px; }
 </style>
 <main hidden>
   <section id="signin">
@@ -73,6 +73,8 @@ button:disabled { opacity: .6; cursor: default; }
     <h1>Voice</h1>
     <p>Listen to them here, without a call. If one sounds good here and bad in a call, it's the connection.</p>
     <div id="voices" role="radiogroup" aria-label="Voice"></div>
+    <label class="pick"><input type="checkbox" id="robot"><span>Robot effect<small>for any voice</small></span></label>
+    <small>Voice 11 is a volunteer from the north of England, from <a href="https://openslr.org/83" target="_blank" rel="noopener noreferrer">recordings that anyone may use</a> (CC BY-SA 4.0).</small>
   </section>
   <section id="claude">
     <h1>Let Claude call you</h1>
@@ -109,6 +111,7 @@ function draw(s) {
   if ($("now").textContent !== now) $("now").textContent = now;
   $("try").disabled = $("change").disabled = !!s.now || s.talking;
   if (!choosing) for (const r of $("voices").querySelectorAll("input")) r.checked = +r.value === s.voice;
+  if (!choosing) $("robot").checked = s.robot;
   $("result").hidden = !s.result || !!s.now;
   if (s.result) { $("result").textContent = s.result.text; $("result").className = s.result.ok ? "good" : "warn"; }
 }
@@ -143,12 +146,14 @@ function stop() { player.pause(); if (playing) { playing.textContent = "Play"; p
 player.onplaying = () => { if (playing) playing.textContent = "Stop"; };
 player.onended = stop;
 player.onerror = () => { if (!playing) return; stop(); saving = true; oops("That voice can't be played right now. Is there a call?"); setTimeout(() => { saving = false; }, 4000); };
-for (let n = 0; n < 10; n++) {
+async function choose(what) { choosing = true; try { await ask("voice", what); } catch (e) { oops(e.message); } choosing = false; }
+$("robot").onchange = () => { stop(); choose({ robot: $("robot").checked }); };
+for (let n = 0; n < 11; n++) {
   const row = document.createElement("label"), pick = document.createElement("input"), name = document.createElement("span"), kind = document.createElement("small"), play = document.createElement("button");
   Object.assign(pick, { type: "radio", name: "voice", value: n });
-  pick.onchange = async () => { choosing = true; try { await ask("voice", { voice: n }); } catch (e) { oops(e.message); } choosing = false; };
+  pick.onchange = () => choose({ voice: n });
   name.append(`Voice ${n + 1}`, kind);
-  kind.textContent = n < 5 ? "higher" : "deeper";
+  kind.textContent = n < 5 ? "higher" : n < 10 ? "deeper" : "British";
   play.type = "button";
   play.textContent = "Play";
   play.setAttribute("aria-label", `Play voice ${n + 1}`);
@@ -159,7 +164,7 @@ for (let n = 0; n < 10; n++) {
     if (again) return;
     playing = play;
     play.textContent = "Loading";
-    player.src = "sample?voice=" + n;
+    player.src = `sample?voice=${n}&robot=${+$("robot").checked}`; // the second part only keeps browsers from mixing them up
     player.play().catch(() => {});
   };
   row.append(pick, name, play);
