@@ -39,6 +39,7 @@ function place(id) { if (!settings.home.includes(id)) settings.home = [...settin
 
 /* ---------- events ---------- */
 
+let busy = "";
 const feeds = new Set();
 const say = (f, m) => f.onmessage?.({ data: JSON.stringify(m) });
 function nextRun() { const d = new Date(); d.setHours(3, 0, 0, 0); if (d < new Date()) d.setDate(d.getDate() + 1); return d.toISOString(); }
@@ -103,6 +104,9 @@ async function answer(method, path, body) {
       if (body.action === "stop") end(a, "stopped"); else start(a);
       changed();
       return {};
+    case "GET update": case "POST update/check": case "POST update": case "POST restart":
+      if (method === "POST" && what === "restart") { busy = "restarting"; setTimeout(() => { busy = ""; }, 1500); }
+      return { version: "demo", latest: "demo", newer: false, percent: 0, busy };
     case "POST restart-killed": apps.filter((x) => x.status === "killed").forEach(start); changed(); return {};
     case "POST windows": { const w = { id: "@" + nextWindow++, name: "bash", session: "phoned", command: "bash", path: "/root" }; windows = [...windows, w]; changed(); return { id: w.id }; }
     case "GET windows": return windows.find((w) => w.id === id) || fail(404, "no such window");

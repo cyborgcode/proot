@@ -38,6 +38,7 @@ pretend server behind it, so tap whatever you like.
   in your chats, or call you on the phone. [How that works](#open-it-from-anywhere)
 - **It looks after things.** When an app crashes you see its last words, and can get a message on your phone through
   [ntfy](https://ntfy.sh). When Android closes everything, one tap starts it all again.
+- **It updates itself.** A tap in Settings gets the newest version, from wherever you are.
 - **It's fast.** On top of your connection, a key press takes a millisecond or two. Nothing is sent while nothing
   happens, and phoned itself needs less than 20 MB of memory. [The numbers](DESIGN.md#how-fast-it-is)
 
@@ -80,9 +81,12 @@ It needs `tmux`, and tells you if that's missing. Started like this, only the co
 
 ### Update
 
-Run the `curl` line again, stop `phoned serve` with Ctrl-C and start it again. Your apps keep running.
+Open **Settings → Software** on any of your devices and tap **Update**. phoned gets the new version, checks that it runs
+on your server, and restarts itself. That takes a few seconds, and your apps keep running. **Restart** is there too, for
+when something seems stuck.
 
-If you started it [in the background](#keep-it-running-on-android) on a phone, stop it with `proot-distro kill debian`
+Before version 0.8 there was no such button. Run the `curl` line once more, stop `phoned serve` with Ctrl-C and start it
+again. If it runs [in the background](#keep-it-running-on-android) on a phone, stop it with `proot-distro kill debian`
 instead. That closes your apps too, but one tap brings them back.
 
 ## Keep it running on Android

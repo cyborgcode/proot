@@ -52,6 +52,7 @@ func (s *Server) handleTerm(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
+	defer s.terms.add(conn)() // last of all, when the tmux client is gone
 	defer conn.Close()
 	conn.SetReadLimit(1 << 20)
 

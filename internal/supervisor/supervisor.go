@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -206,6 +207,24 @@ func (s *Supervisor) Boot() ([]string, error) {
 		started = append(started, v.ID)
 	}
 	return started, errors.Join(failed...)
+}
+
+// RestartOwn restarts the running apps that are a part of phoned itself, like
+// Online, so that they run the version that's installed now.
+func (s *Supervisor) RestartOwn() error {
+	views, err := s.Views()
+	if err != nil {
+		return err
+	}
+	var failed []error
+	for _, v := range views {
+		if v.Catalog != "" && v.Status == state.StatusRunning && strings.Contains(v.Cmd, "$PHONED") {
+			if err := s.Restart(v.ID); err != nil {
+				failed = append(failed, fmt.Errorf("%s: %w", v.Name, err))
+			}
+		}
+	}
+	return errors.Join(failed...)
 }
 
 // Restart starts an app over, whatever it is doing.

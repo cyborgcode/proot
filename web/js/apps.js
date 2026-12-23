@@ -266,7 +266,52 @@ Views.settings = (win) => {
     saved.set("termsize", n);
     for (const w of Shell.wins.filter((x) => /^(terminal|log|app)/.test(x.key))) if (w.el.querySelector(".term")) Shell.close(w);
   };
-  const link = h("small"), about = h("small");
+
+  /* Updating and restarting phoned. The server does it all; this only asks how far it is. */
+  const news = h("small", { role: "status" }), newsButton = h("button"), again = h("button", { onclick: () => restart() }, icon("restart"), "Restart");
+  let soft = {}, asking = false, closed = false;
+  const drawSoft = () => {
+    const { busy, latest, newer, percent, error } = soft, v = S.host.version || "?";
+    news.textContent = busy === "downloading" ? `Getting version ${latest}: ${percent}%` : busy ? "Restarting"
+      : asking ? `Version ${v}. Looking for a newer one.` : error ? sentence(error)
+      : newer ? `Version ${latest} is here. You have ${v}.` : latest ? `Version ${v} is the newest.` : `Version ${v}`;
+    newsButton.textContent = newer ? (error ? "Try again" : "Update") : "Check";
+    newsButton.className = newer ? "primary" : "";
+    newsButton.onclick = newer ? update : () => check(true);
+    newsButton.disabled = !!busy || asking || !S.live;
+    again.disabled = !!busy || !S.live;
+  };
+  const check = async (again) => {
+    if (asking || soft.busy) return;
+    asking = true; drawSoft();
+    try { soft = await api("POST", "/api/update/check", { again }); } catch (e) { soft = { ...soft, error: e.message }; }
+    asking = false; drawSoft();
+    if (soft.busy) follow(); // started on another device
+  };
+  /* Until phoned is back, or it says why not. */
+  const follow = async () => {
+    for (const end = Date.now() + 15 * 60000; !closed && Date.now() < end;) {
+      await new Promise((ok) => setTimeout(ok, 500));
+      try { const now = await api("GET", "/api/update"); if (!now.busy) { soft = now; break; } soft = now; } catch { soft = { ...soft, busy: "restarting" }; }
+      drawSoft();
+    }
+    if (closed) return;
+    if (soft.error) saved.set("updating", null);
+    drawSoft();
+    if (!soft.error && !saved.get("updating")) toast("phoned is running again");
+    if (!soft.latest) check();
+  };
+  const update = async () => {
+    saved.set("updating", soft.latest);
+    if (!(await attempt(() => api("POST", "/api/update")))) return saved.set("updating", null);
+    soft = { ...soft, busy: "downloading", percent: 0, error: "" }; drawSoft(); follow();
+  };
+  const restart = async () => {
+    if (!(await attempt(() => api("POST", "/api/restart")))) return;
+    soft = { ...soft, busy: "restarting", error: "" }; drawSoft(); follow();
+  };
+
+  const link = h("small");
   const full = document.fullscreenEnabled && h("button", { onclick: () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()) }, icon("full"), "Toggle");
   body.append(
     group("Name", naming),
@@ -279,9 +324,12 @@ Views.settings = (win) => {
     group("Display",
       row("Terminal text size", null, h("div.stepper", h("button", { "aria-label": "Smaller", onclick: step(-1) }, icon("minus")), size, h("button", { "aria-label": "Bigger", onclick: step(1) }, icon("plus")))),
       full && row("Full screen", "Hides the browser's own bars. Or add phoned to your home screen from the browser's menu.", full)),
+    group("Software",
+      h("div.row", h("div.words", h("b", "phoned"), news), newsButton),
+      row("Restart phoned", "Takes a few seconds. Your apps keep running.", again)),
     group("Connection",
       h("div.row", h("div.words", h("b", "Your server"), link)),
-      h("div.row", h("div.words", h("b", "phoned"), about), h("a.button", { href: "https://github.com/cyborgcode/proot", target: "_blank", rel: "noreferrer" }, "Project page")),
+      h("div.row", h("div.words", h("b", "About phoned"), h("small", "What it can do, and how it works")), h("a.button", { href: "https://github.com/cyborgcode/proot", target: "_blank", rel: "noreferrer" }, "Project page")),
       row("Sign out", "Forgets the token on this device only.", h("button.danger", { onclick: async () => {
         if (await ask({ title: "Sign out of this device?", text: "You'll need the link or token from your server to get back in. Your apps keep running.", yes: "Sign out", danger: true })) { saved.set("token", null); saved.set("state", null); location.hash = ""; location.reload(); }
       } }, icon("signout"), "Sign out"))));
@@ -289,11 +337,11 @@ Views.settings = (win) => {
     mark(document.documentElement.dataset.wallpaper);
     drawBoot();
     link.textContent = S.live ? `${S.host.name || "Connected"}, at ${location.host}` + (S.rtt != null ? `. Answers in ${S.rtt} ms.` : ".") : "Reconnecting";
-    about.textContent = `Version ${S.host.version || "?"}` + (S.host.arch ? `, ${S.host.arch}` : "");
+    drawSoft();
   };
   const offs = [on("live", draw), on("apps", draw)];
   draw();
-  return { show: draw, close: () => offs.forEach((f) => f()) };
+  return { show() { draw(); check(); }, close() { closed = true; offs.forEach((f) => f()); } };
 };
 
 /* ---------- adding and editing apps ---------- */

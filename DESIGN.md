@@ -45,6 +45,7 @@ browser ──── HTTP, WebSocket ──── phoned serve ──── apps
 | `internal/gateway` | The pages of web apps |
 | `internal/catalog` | The store: its apps and their install scripts |
 | `internal/online` | [Online](#online), the store app that makes phoned reachable from anywhere |
+| `internal/update` | [Updating](#updating) phoned itself |
 | `internal/sched`, `internal/notify` | Schedules, and messages through ntfy |
 | `web/` | The page: `core.js` (connection, menus), `shell.js` (windows), `home.js`, `apps.js`, `terminal.js` |
 
@@ -190,6 +191,22 @@ phone is slower than the computers it was made for:
 - **Limits.** Ten calls an hour, and it hangs up when Claude hasn't said anything for two minutes.
 
 The Linphone password is in the app's folder, readable only by the owner, because every call needs it.
+
+## Updating
+
+Whoever updates phoned may be far away from it, so a new version that doesn't start would lock them out. That's why the
+download has to match its checksum, and has to run and say its version, before it takes the old one's place. The swap is
+a single rename.
+
+Then phoned doesn't stop and start: its process runs the new program from the beginning (`exec`). It keeps its process
+number, its terminal and its options. Whatever started it, be it a shell, Termux:Boot or systemd, sees nothing happen,
+and nothing outside phoned is needed to bring it back. The apps belong to tmux and don't notice either. Only Online is
+restarted as well after an update, because it's a part of phoned.
+
+Under proot this works only from the main thread. From any other, proot loses track of the process, so `main.go` keeps
+the main thread for it.
+
+phoned looks for a newer version when somebody opens its settings, and never by itself.
 
 ## Live updates
 

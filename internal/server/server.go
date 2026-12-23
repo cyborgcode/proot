@@ -46,6 +46,9 @@ type Server struct {
 	hub    *hub
 	assets *assets
 	token  string
+	up     *updater
+	onMain chan func() // to be called by ListenAndServe's caller
+	terms  terms
 }
 
 func New(opt Options) (*Server, error) {
@@ -68,8 +71,13 @@ func New(opt Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{opt: opt, sup: sup, token: token, assets: as,
+	up, err := newUpdater()
+	if err != nil {
+		return nil, err
+	}
+	s := &Server{opt: opt, sup: sup, token: token, assets: as, up: up, onMain: make(chan func()),
 		gate: gateway.New(host, opt.AppPorts[0], opt.AppPorts[1], token, sup.Store)}
+	s.up.exec = s.execOnMain
 	s.hub = newHub(s)
 	return s, nil
 }
@@ -111,6 +119,10 @@ func (s *Server) routes() http.Handler {
 		"POST /api/windows/{id}/adopt": s.handleAdopt,
 		"GET /api/settings":            s.handleGetSettings,
 		"PATCH /api/settings":          s.handlePatchSettings,
+		"GET /api/update":              s.handleGetUpdate,
+		"POST /api/update":             s.handleUpdate,
+		"POST /api/update/check":       s.handleCheckUpdate,
+		"POST /api/restart":            s.handleRestart,
 		"GET /api/events":              s.handleEvents,
 		"GET /api/term":                s.handleTerm,
 	} {
@@ -119,8 +131,11 @@ func (s *Server) routes() http.Handler {
 	return mux
 }
 
-// ListenAndServe starts the server and prints how to reach it.
+// ListenAndServe starts the server and prints how to reach it. It has to be
+// called on the main thread, because that's where restarting takes place.
 func (s *Server) ListenAndServe() error {
+	before := os.Getenv(beforeEnv)
+	os.Unsetenv(beforeEnv) // not for the programs it starts
 	ln, err := net.Listen("tcp", s.opt.Listen)
 	if errors.Is(err, syscall.EADDRINUSE) {
 		return fmt.Errorf("something is already listening on %s, most likely another phoned; stop that one first (Ctrl-C where it runs, your apps keep going)", s.opt.Listen)
@@ -138,14 +153,18 @@ func (s *Server) ListenAndServe() error {
 		log.Print(err)
 	}
 	s.welcome(os.Stdout, at)
-	go func() { // now that they can find out where phoned is
-		if _, err := s.sup.Boot(); err != nil {
-			log.Print("starting apps: ", err)
-		}
-		s.changed()
-	}()
+	go s.afterStart(before) // now that apps can find out where phoned is
 	srv := &http.Server{Handler: s.routes(), ReadHeaderTimeout: 20 * time.Second}
-	return srv.Serve(ln)
+	failed := make(chan error, 1)
+	go func() { failed <- srv.Serve(ln) }()
+	for {
+		select {
+		case err := <-failed:
+			return err
+		case f := <-s.onMain:
+			f()
+		}
+	}
 }
 
 // noteAddress writes down how apps on this machine can reach the server.

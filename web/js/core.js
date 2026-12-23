@@ -214,6 +214,7 @@ const Live = {
         S.loaded = true;
         this.set(true);
         saved.set("state", raw);
+        if (saved.get("updating") === S.host.version) { saved.set("updating", null); toast(`phoned ${S.host.version} is running`); }
         emit("apps");
         break;
       case "stats": S.stats = m.apps || {}; S.sys = m.sys; emit("stats"); break;

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"runtime"
 
 	"phoned/internal/online"
 	"phoned/internal/runner"
@@ -22,10 +23,19 @@ import (
 var webEmbed embed.FS
 
 const (
-	version       = "0.7.0"
+	version       = "0.8.0"
 	defaultListen = "127.0.0.1:8689" // 8689 = t-m-u-x on a phone keypad
 	defaultPorts  = "8700-8799"
 )
+
+// The server restarts itself by running its program again in the same process.
+// Under proot, and so on a phone, only the main thread can do that: if another
+// one does, proot loses track of the process and ends it.
+func init() {
+	if len(os.Args) > 1 && os.Args[1] == "serve" {
+		runtime.LockOSThread() // main() stays on the thread that runs init()
+	}
+}
 
 func main() {
 	if len(os.Args) < 2 {

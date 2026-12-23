@@ -65,7 +65,7 @@ main() {
 	*) say "Add it to your PATH:  export PATH=\"$dir:\$PATH\"" ;;
 	esac
 	if [ -n "$was" ]; then
-		say "If it's running, stop it with Ctrl-C and start it again. Your apps keep running."
+		say "If it's running, restart it: in Settings, or with Ctrl-C and the line below. Your apps keep running."
 	fi
 	say "Start it:  phoned serve"
 	say "To open it from other devices too:  phoned serve --listen 0.0.0.0:8689"
