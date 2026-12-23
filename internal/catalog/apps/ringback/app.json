@@ -1,5 +1,5 @@
 {
-  "name": "Ringback", "version": "4", "category": "Connect", "order": 107,
+  "name": "Ringback", "version": "5", "category": "Connect", "order": 107,
   "tagline": "Lets Claude call you and talk with you",
   "about": "Your phone rings, you pick up, and Claude talks with you. It calls the free Linphone app over the internet, so it costs nothing. What you say is turned into text on this server.",
   "experimental": "It's new and has worked with a real account, but only few people have tried it, so tell us how it goes.",

@@ -79,13 +79,21 @@ class Endpoint(voice_agent.pj.Endpoint):
             place = [i for i, name in enumerate(best) if codec.codecId.startswith(name)]
             self.codecSetPriority(codec.codecId, 250 - 10 * place[0] if place else 0)
         opus = self.getCodecOpusConfig()
-        opus.bit_rate = 48000
+        opus.bit_rate = 32000  # more would hardly sound better, and be harder on weak Wi-Fi
         opus.complexity = 8
-        opus.packet_loss = 15  # adds what it takes to patch small gaps
+        opus.packet_loss = 25  # adds what it takes to patch small gaps
         self.setCodecOpusConfig(opus)
 
 
+class Account(voice_agent.pj.Account):
+    def create(self, config, *more):
+        # Marks the sound as a call. Wi-Fi then lets it go before downloads.
+        config.mediaConfig.transportConfig.qosType = voice_agent.pj.PJ_QOS_TYPE_VOICE
+        super().create(config, *more)
+
+
 voice_agent.pj.Endpoint = Endpoint
+voice_agent.pj.Account = Account
 tail_rms = voice_agent._tail_rms
 voice_agent._tail_rms = lambda path, seconds=0.25: tail_rms(path, seconds * RATE / 16000)
 
@@ -122,7 +130,9 @@ class Speech:
         self.lock = threading.Lock()
         self.ears = self.speaker = None
         self.early = {}  # what is being prepared: text -> a future file
-        self.pool = ThreadPoolExecutor(1)
+        # In a call, sending the sound comes first. The models' own threads inherit this.
+        self.pool = ThreadPoolExecutor(1, initializer=lambda: os.setpriority(
+            os.PRIO_PROCESS, threading.get_native_id(), 10))
         self.steps = 5  # more sound better and take longer
         try:
             self.voice = int(VOICE.read_text()) % VOICES
@@ -191,7 +201,19 @@ class Speech:
                 ctypes.CDLL(None).malloc_trim(0)  # or the memory stays with us, all of it
 
     def prepare(self, text):
-        self.early[text] = self.pool.submit(self.record, text)
+        """Begins to turn a text into sound, one sentence after the other."""
+        self.early[text] = [self.pool.submit(self.record, part) for part in sentences(text)]
+
+    def parts(self, text):
+        """The sentences, each with a recording that is ready or will be soon."""
+        if text not in self.early:
+            self.prepare(text)
+        return list(zip(sentences(text), self.early.pop(text)))
+
+    def drop(self, parts):
+        for _, sound in parts:
+            if not sound.cancel():
+                sound.add_done_callback(lambda done: done.exception() or voice_agent._rm(done.result()))
 
     def record(self, text, voice=None):
         how = sherpa_onnx.GenerationConfig()
@@ -206,18 +228,22 @@ class Speech:
             sound = speaker.generate(text, how)
             samples, rate = numpy.asarray(sound.samples, dtype=numpy.float32), sound.sample_rate or rate
         took, length = time.time() - started, len(samples) / rate
-        if length > 1.5:
+        if length > 1.5 and voice != BRITISH:  # which has no steps
             # As good as this server can do it without a long pause.
-            if voice != BRITISH:  # which has no steps
-                self.steps = min(8, max(4, int(self.steps * 0.3 / (took / length))))
+            self.steps = min(8, max(4, int(self.steps * 0.3 / (took / length))))
+        if length > 0.1:
+            # The model adds silence of its own, up to a second.
+            level = numpy.abs(samples)
+            loud = numpy.flatnonzero(level > level.max() * 0.02)
+            samples = samples[max(0, loud[0] - rate // 25):loud[-1] + rate // 12]
             if self.robot:
                 samples = robotic(samples, rate)
             # Every sentence equally loud: by its louder parts, without the pauses.
             parts = samples[:len(samples) // 1024 * 1024].reshape(-1, 1024)
             loud = float(numpy.percentile(numpy.sqrt((parts ** 2).mean(axis=1)), 80))
             samples = samples * min(0.16 / max(loud, 1e-4), 0.92 / max(float(abs(samples).max()), 1e-4))
-        pause = numpy.zeros(rate // 5, numpy.float32)  # the line needs a moment to begin
-        samples = numpy.concatenate([pause, samples, pause])
+        # The line needs a moment to begin, and a listener one between two sentences.
+        samples = numpy.concatenate([numpy.zeros(rate // 8, numpy.float32), samples, numpy.zeros(rate // 5, numpy.float32)])
         path = voice_agent.tempfile.mktemp(suffix=".wav")
         with wave.open(path, "wb") as w:
             w.setnchannels(1)
@@ -232,10 +258,6 @@ class Speech:
         if not path.exists():
             os.replace(self.record(SAMPLE, voice), path)
         return path
-
-    def say(self, text):
-        early = self.early.pop(text, None)
-        return early.result() if early else self.record(text)
 
     def hear(self, sound):
         """What was said in a recording. The models that understand speech get
@@ -271,15 +293,26 @@ def voice_finder(longest=60):
         sample_rate=16000), buffer_size_in_seconds=90)
 
 
+def sentences(text):
+    """The text in parts that can be spoken one by one, so that the first is ready soon."""
+    parts = []
+    for part in re.split(r"(?<=[.?!])\s+", text.strip()):
+        if parts and len(parts[-1]) < 20:  # too short to get the next one ready meanwhile
+            parts[-1] += " " + part
+        else:
+            parts.append(part)
+    return parts
+
+
 def patience(text):
     """How many seconds of silence mean that they are done, and not looking for a word."""
     if re.findall(r"[\w']+", text.lower())[-1] in UNFINISHED:
-        return 2.6
-    return 1.2 if text[-1] in ".?!" else 1.7
+        return 2.3
+    return 0.8 if text[-1] in ".?!" else 1.3
 
 
 speech = Speech()
-voice_agent._tts_to_wav = speech.say
+voice_agent._tts_to_wav = speech.record
 
 
 class Tape:
@@ -322,48 +355,59 @@ class Line(voice_agent.CallSession):
     until they are really done, by what is speech and not by what is loud."""
 
     tape = None
+    answered = 0  # when Claude got their last answer
+    players = ()  # those that are done, and when that was
 
     def fresh_tape(self):
         if self.tape:
             self.tape.close()
         self.tape = Tape(self) if self.connected and self.aud else None
 
+    def measure(self):
+        """How much sound got lost so far, in percent, and how unevenly it arrived, in ms."""
+        try:
+            sound = self.call.getStreamStat(0).rtcp
+            for name, way in ("claude", sound.txStat), ("you", sound.rxStat):
+                if way.pkt > 100:
+                    self.pace["lost_" + name] = [100 * way.loss / (way.pkt + way.loss * (name == "you"))]
+                    self.pace["uneven_" + name] = [way.jitterUsec.mean / 1000]
+        except Exception:  # there's no sound yet, or no longer
+            pass
+
     def hangup(self):
+        self.measure()
         if self.tape:
             self.tape.close()
             self.tape = None
         super().hangup()
 
-    def speak_interruptible(self, text, **_):
+    def speak_interruptible(self, text, listen_after=True, **_):
         self._reg()
+        asked = time.time()
         turn = {"ok": True, "ended": False, "interrupted": False, "spoken": text, "unsaid": "", "user": "", "before": ""}
         if not (self.connected and self.aud):
             return turn | {"ok": False, "ended": self.disconnected, "spoken": ""}
-        path = speech.say(text)
+        if self.answered:
+            self.pace["think"].append(asked - self.answered)
         if self.tape is None:
             self.fresh_tape()
+        parts = speech.parts(text)
         # What they said while Claude was thinking.
         before = speech.pool.submit(speech.hear, self.tape.read())
-        length = voice_agent._wav_duration(path)
         since = len(self.tape.sound)
-        if self.half_duplex:  # their phone sends our voice back
-            os.remove(path)
-            self.speak(text)
-            time.sleep(voice_agent.POST_SPEAK_DRAIN)
-            since = len(self.tape.read())
-        else:
-            stopped, talked = self.play(path, length)
-            os.remove(path)
-            # They may have begun already.
-            now = len(self.tape.read())
-            since = max(since, now - int(16000 * (talked + 0.7))) if talked else now
-            if stopped is not None:
-                words = text.split()
-                said = max(1, round(len(words) * min(1, stopped / max(length, 0.1))))
-                turn |= {"interrupted": True, "spoken": " ".join(words[:said]), "unsaid": " ".join(words[said:])}
-        turn["user"] = self.listen_from(since)
+        spoken, talked = self.play(parts, asked)
+        now = len(self.tape.read())
+        # They may have begun already.
+        since = max(since, now - int(16000 * (talked + 0.7))) if talked else now
+        if spoken is not None:
+            turn |= {"interrupted": True, "spoken": spoken, "unsaid": " ".join(text.split()[len(spoken.split()):])}
+        self.answered = 0
+        if listen_after or talked:
+            turn["user"] = self.listen_from(since)
+            self.answered = time.time()
         turn["before"] = before.result()
         turn["ended"] = self.disconnected
+        self.measure()
         self.fresh_tape()
         if turn["before"]:
             self.log.append({"who": "user", "text": turn["before"]})
@@ -372,34 +416,69 @@ class Line(voice_agent.CallSession):
             self.log.append({"who": "user", "text": turn["user"]})
         return turn
 
-    def play(self, path, length):
-        """Plays a recording until its end, or until they interrupt. Returns when that was,
-        and for how many seconds they have been talking by now."""
+    def speak(self, text):
+        self._reg()
+        if self.connected and self.aud:
+            self.play(speech.parts(text), 0)
+
+    def play(self, parts, asked):
+        """Plays the sentences until the end, or until they interrupt. Returns what was said by
+        then, if they did, and for how many seconds they have been talking by now."""
         pj = voice_agent.pj
-        player = pj.AudioMediaPlayer()
-        player.createPlayer(path, pj.PJMEDIA_FILE_NO_LOOP)
-        player.startTransmit(self.aud)
-        started = time.time()
-        time.sleep(0.4)
-        # What comes back while we speak is no interruption.
-        limit = min(max(voice_agent.BARGE_RMS_MIN, voice_agent._tail_rms(self.tape.path, 0.3) * 2), voice_agent.RMS_CAP)
-        noticed, since, echo, stopped = voice_agent._BargeState(limit), None, False, None
-        while time.time() - started < length + 0.2 and not self.disconnected:
-            time.sleep(0.08)
-            now = time.time()
-            level = voice_agent._tail_rms(self.tape.path)
-            since = (since or now) if level > limit else None
-            verdict = None if echo else noticed.feed(now - started, level)
-            if verdict == "echo":  # too early to be an answer
-                echo = self.half_duplex = True
-            elif verdict == "barge":
-                stopped = now - started
+        noticed = since = begun = None
+        if self.tape is None:
+            self.fresh_tape()
+        said = []
+        for i, (words, sound) in enumerate(parts):
+            path = sound.result()
+            length = voice_agent._wav_duration(path)
+            player = pj.AudioMediaPlayer()
+            player.createPlayer(path, pj.PJMEDIA_FILE_NO_LOOP)
+            stopped, started = None, time.time()
+            if not self.disconnected:
+                player.startTransmit(self.aud)
+            if begun is None:
+                begun = started
+                if self.log and asked:  # the first line was prepared while it rang
+                    self.pace["speak"].append(begun - asked)
+                time.sleep(0.4)
+                # What comes back while we speak is no interruption.
+                limit = min(max(voice_agent.BARGE_RMS_MIN, voice_agent._tail_rms(self.tape.path, 0.3) * 2),
+                            voice_agent.RMS_CAP)
+                noticed = voice_agent._BargeState(limit)
+            while time.time() - started < length + (0.2 if i == len(parts) - 1 else 0) and not self.disconnected:
+                time.sleep(0.08)
+                if self.half_duplex or not asked:  # their phone sends our voice back, or it's the goodbye
+                    continue
+                now = time.time()
+                level = voice_agent._tail_rms(self.tape.path)
+                since = (since or now) if level > limit else None
+                verdict = noticed.feed(now - begun, level)
+                if verdict == "echo":  # too early to be an answer
+                    self.half_duplex = True
+                elif verdict == "barge":
+                    stopped = now - started
+                    break
+            try:
+                player.stopTransmit(self.aud)
+            except Exception:  # the call is over
+                pass
+            # The engine still tells it that its sound is over, a moment later and from another
+            # thread. If it were gone by then, everything would crash.
+            self.players = [p for p in self.players if time.time() - p[0] < 5] + [(time.time(), player)]
+            del player
+            voice_agent._rm(path)
+            if stopped is not None:
+                words = words.split()
+                said += words[:max(1, round(len(words) * min(1, stopped / max(length, 0.1))))]
+            if stopped is not None or self.disconnected:
+                speech.drop(parts[i + 1:])
                 break
-        try:
-            player.stopTransmit(self.aud)
-        except Exception:  # the call is over
-            pass
-        return stopped, 0 if echo or since is None else time.time() - since + 0.25
+            said += words.split()
+        if self.half_duplex:
+            time.sleep(voice_agent.POST_SPEAK_DRAIN)
+            since = None
+        return " ".join(said) if stopped is not None else None, time.time() - since + 0.25 if since else 0
 
     def listen_from(self, begin):
         """What they say from there on. Waits longer if they seem to look for a word."""
@@ -427,12 +506,13 @@ class Line(voice_agent.CallSession):
                     first = guess[0]
                 guess = None
             quiet = (fed - last) / 16000
-            if guess is None and (quiet > 0.4 or over):
+            if guess is None and (quiet > 0.1 or over):
                 guess = last, speech.pool.submit(speech.hear, sound[first:])
             if guess and (over or guess[1].done()):
                 text = guess[1].result()
                 if over or text and quiet > patience(text):
                     kept.append(text)
+                    self.pace["hear"].append(0.3 + (len(self.tape.read()) - last) / 16000)
                     break
                 if not text:  # a cough, or a door
                     first, waited, guess = None, fed, None
@@ -478,6 +558,7 @@ class Phone:
         self.busy = 0
         self.touched = 0.0
         self.calls = []
+        self.pace = {}    # how long the parts of a pause took, in the last call
         self.now = ""     # what the page shows while it tries a call
         self.result = None
         self.user = ""
@@ -512,16 +593,17 @@ class Phone:
             return f"That was too many calls: more than {PER_HOUR} an hour aren't possible."
         self.calls.append(time.time())
         speech.prepare(words)  # while it rings
+        self.pace = {"hear": [], "think": [], "speak": []}
         if self.line is None:
             line = Line()
             line.start_lib()
             self.line = line
-        self.line.log, self.line.code = [], 0
+        self.line.log, self.line.code, self.line.pace, self.line.answered = [], 0, self.pace, 0
         log("Calling")
         try:
             answered = self.line.place_call(answer_timeout=40)
         except voice_agent.pj.Error as e:  # it couldn't even begin to call
-            os.remove(speech.say(words))
+            speech.drop(speech.parts(words))
             log(f"Couldn't call: {e.reason}")
             return f"The server couldn't reach Linphone. Is it online? ({e.reason})"
         if answered:
@@ -529,12 +611,12 @@ class Phone:
             return ""
         code = self.line.code
         self.line.hangup()  # or it would go on ringing
-        os.remove(speech.say(words))
+        speech.drop(speech.parts(words))
         log(reason(code))
         return reason(code)
 
-    def turn(self, words):
-        return self.line.speak_interruptible(words)
+    def turn(self, words, answer=True):
+        return self.line.speak_interruptible(words, answer)
 
     def end(self, words=""):
         if self.talking():
@@ -570,7 +652,8 @@ mcp = FastMCP("ringback", stateless_http=True, log_level="WARNING", instructions
     "Calls the owner of this server on the phone. Use it only if they asked to be called, or for something urgent that "
     "they want to know about right away. First call_start, then converse for each turn, and call_end when you're done. "
     "Everything you say is read aloud, so keep it to one or two short sentences of plain English, without lists, links, "
-    "code or long numbers. The line stays silent while you think, so look things up before you call. "
+    "code or long numbers. The line stays silent while you think, so look things up before you call, and answer at once "
+    "in a call: call converse with your first thought instead of planning. "
     "A program writes down what they say, and it mishears words. If one doesn't fit, think of what sounds like it, and "
     "ask when it matters."),
     # The checks are for servers that a browser could reach.
@@ -610,12 +693,22 @@ async def call_start(opening_line: str) -> str:
 
 
 @mcp.tool()
-async def converse(text: str) -> str:
+async def converse(text: str, wait_for_answer: bool = True) -> str:
     """Say something in the call and return the answer. One or two short sentences.
 
+    They hear nothing until you call this, so do it right away, without writing or planning anything first.
+    If you have to look something up, say so with wait_for_answer=false. Then this returns as soon as it's said.
     They can interrupt you. Then this tells you what they didn't hear.
     """
-    return await phone.do(lambda: told(phone.turn(text)) if phone.talking() else NO_CALL)
+    def run():
+        if not phone.talking():
+            return NO_CALL
+        turn = phone.turn(text, wait_for_answer)
+        if not (wait_for_answer or turn["user"] or turn["ended"]):
+            return "Said. They are waiting for you to go on." + (
+                f" Before that, they said: “{turn['before']}”." if turn["before"] else "")
+        return told(turn)
+    return await phone.do(run)
 
 
 @mcp.tool()
@@ -642,6 +735,7 @@ async def get_conversation() -> str:
 def state():
     return JSONResponse({"user": phone.user, "now": phone.now, "result": phone.result,
                          "voice": speech.voice, "robot": speech.robot,
+                         "pace": {k: round(sum(v) / len(v), 1) for k, v in phone.pace.items() if v},
                          "talking": phone.talking() or phone.busy > 0}, headers={"Cache-Control": "no-store"})
 
 

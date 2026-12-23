@@ -196,6 +196,11 @@ phone is slower than the computers it was made for:
 - **Voices.** Ten come from one model, the British one from a second. Only the chosen one is in memory. Every voice comes
   from recordings or a model whose licence allows it; imitations of actors or film characters stay out. The robot effect
   is a filter over the finished sentence, so it works with every voice and takes hardly any time.
+- **Pauses.** Claude's answer is turned into sound sentence by sentence, and the first one plays while the others are being
+  made. Their words are being worked out while the app still waits whether they go on. So the answer begins about 2 seconds
+  after they stop, plus the time Claude thinks, instead of 4.
+- **Weak Wi-Fi.** The sound is marked as a call, takes 32 kbit/s, and carries spare data for small gaps. The models run at
+  a lower priority than the sending.
 - **PJSIP** makes the calls, and has to be compiled. Leaving out sound cards, video and rare codecs makes that a matter
   of minutes. The file that connects it to Python isn't optimized, because that takes most of the time and gains nothing.
 - **Linphone's certificate is checked.** Ringback skips that, and then anyone in between could listen in.

@@ -197,6 +197,8 @@ Then tell Claude: "Call me and tell me a joke."
   to ten times an hour, and nothing else.
 - What you say is turned into text on your server, and Claude gets the text. It works in English only.
 - It's more like a walkie-talkie than a person: there's a pause before each answer.
+- After a call, Ringback's page shows where its pauses came from, and how much sound got lost on the way. If the voice
+  stutters, look at the Wi-Fi of both phones, and at the [wake lock](#keep-it-running-on-android) on the server.
 - If it mishears you, hold the phone to your ear or use a headset. On loudspeaker it may hear Claude's own voice too.
 - Focus and silent mode can keep the phone from ringing. For what really matters, have Claude write to you as well.
 - There are eleven voices, one of them British, and a robot effect. Listen to them on Ringback's page and pick one.

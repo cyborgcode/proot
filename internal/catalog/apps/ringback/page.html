@@ -66,6 +66,7 @@ label span small { font-weight: 400; margin-left: 7px; }
     <p>Calls go to <b id="who"></b>.</p>
     <p class="wait" id="now" role="status"></p>
     <p id="result" role="status"></p>
+    <small id="pace" hidden></small>
     <button class="primary" id="try">Call me now</button>
     <small>Pick up and say something. It repeats what it understood.</small>
   </section>
@@ -113,6 +114,12 @@ function draw(s) {
   if (!choosing) for (const r of $("voices").querySelectorAll("input")) r.checked = +r.value === s.voice;
   if (!choosing) $("robot").checked = s.robot;
   $("result").hidden = !s.result || !!s.now;
+  const { hear, think, speak } = s.pace, sec = (n) => n.toFixed(1) + " s";
+  $("pace").hidden = !hear || s.talking;
+  if (hear) $("pace").textContent = "The pauses in the last call, on average: " + sec(hear) + " to understand you"
+    + (think ? ", " + sec(think) + " for Claude to think" : "") + (speak ? ", " + sec(speak) + " to prepare the voice" : "") + "."
+    + (s.pace.lost_claude === undefined ? "" : ` Lost on the way: ${s.pace.lost_claude}% of Claude's voice` + (s.pace.lost_you === undefined ? "." : ` and ${s.pace.lost_you}% of yours.`)
+      + (Math.max(s.pace.lost_claude, s.pace.lost_you || 0) > 2 || Math.max(s.pace.uneven_claude || 0, s.pace.uneven_you || 0) > 30 ? " That's a weak connection, on the phone or on this server." : ""));
   if (s.result) { $("result").textContent = s.result.text; $("result").className = s.result.ok ? "good" : "warn"; }
 }
 
