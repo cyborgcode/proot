@@ -114,6 +114,18 @@ instead. That closes your apps too, but one tap brings them back.
   proot-distro login --detach debian -- phoned serve --listen 0.0.0.0:8689
   ```
 
+### See the battery
+
+Android doesn't let phoned read the battery by itself. To see it on the home screen, install
+[Termux:API](https://f-droid.org/packages/com.termux.api/) from the same place as Termux, then run this in Termux, not in
+Debian:
+
+```sh
+pkg install -y termux-api
+```
+
+It appears within a few minutes.
+
 ## Open it from anywhere
 
 Get **Online** from phoned's store and open it. It takes you through the rest:

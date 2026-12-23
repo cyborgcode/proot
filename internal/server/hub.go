@@ -253,7 +253,7 @@ type system struct {
 	MemFree   int64 `json:"mem_free"`
 	DiskTotal int64 `json:"disk_total"`
 	DiskFree  int64 `json:"disk_free"`
-	Battery   *int  `json:"battery,omitempty"` // percent, where Android lets us read it
+	Battery   *int  `json:"battery,omitempty"` // percent, if there is one and we may know
 	Charging  bool  `json:"charging,omitempty"`
 }
 
@@ -279,13 +279,8 @@ func systemStats() system {
 		s.DiskTotal = int64(fs.Blocks) * int64(fs.Bsize)
 		s.DiskFree = int64(fs.Bavail) * int64(fs.Bsize)
 	}
-	const battery = "/sys/class/power_supply/battery/"
-	if b, err := os.ReadFile(battery + "capacity"); err == nil {
-		if n, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
-			s.Battery = &n
-			st, _ := os.ReadFile(battery + "status")
-			s.Charging = strings.HasPrefix(string(st), "Charging") || strings.HasPrefix(string(st), "Full")
-		}
+	if percent, charging, ok := theBattery.read(); ok {
+		s.Battery, s.Charging = &percent, charging
 	}
 	return s
 }
