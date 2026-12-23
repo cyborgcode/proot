@@ -184,7 +184,12 @@ phone is slower than the computers it was made for:
 
 - **Speech.** Ringback starts a program for every sentence and compiles another one for listening. Here both are models
   in one ready-made package, sherpa-onnx, loaded while the phone rings and dropped five minutes after the call. They need
-  about 650 MB in between. The model that listens gets confused by silence, so a small one finds the speech first.
+  about 1.1 GB in between. The model that listens gets confused by silence, so a small one finds the speech first.
+- **Listening.** NVIDIA's Parakeet understands them. In a test with many accents, noise and quiet voices it got 3 to 5 % of
+  the words wrong; the smaller Moonshine got 8 to 15 %, and is only used on servers with less than 5 GB of memory. Ringback
+  decides by loudness who is speaking, begins to listen when its own line is over, and stops after 15 seconds. The app
+  replaces that part: it records without a gap, so early words and what's said while Claude thinks count too, tells speech
+  from noise with a model, and waits longer after a word like "and".
 - **Sound.** By itself PJSIP would talk over Speex, which is outdated, leave out quiet parts and cut everything above
   8 kHz. The app puts Opus first and works at 48 kHz, because the crispness of a voice is up there. How many steps the
   voice model takes for a sentence depends on how fast the server turned out to be.
