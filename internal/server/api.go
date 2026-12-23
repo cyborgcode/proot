@@ -61,6 +61,7 @@ type appFields struct {
 	Cwd         *string            `json:"cwd"`
 	Env         *map[string]string `json:"env"`
 	Autorestart *string            `json:"autorestart"`
+	Boot        *bool              `json:"boot"`
 	Schedule    *string            `json:"schedule"`
 	Zone        *string            `json:"zone"`
 	Web         *string            `json:"web"`
@@ -77,6 +78,9 @@ func (f appFields) apply(a *state.App) error {
 		if p.from != nil {
 			*p.to = strings.TrimSpace(*p.from)
 		}
+	}
+	if f.Boot != nil {
+		a.Boot = *f.Boot
 	}
 	if f.Env != nil {
 		a.Env = *f.Env

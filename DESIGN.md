@@ -93,6 +93,9 @@ that ran for a minute starts over at 1 second. After 5 crashes in 2 minutes it s
 The watcher does all this by itself, so it also works while `phoned serve` is down. The last 200 lines of a crashed app
 are kept in `state/<id>.crash`.
 
+Apps marked with `boot` also start when `phoned serve` does, if no app is running at that moment. That's how it looks after
+the machine restarted. If one is running, only phoned was restarted, and it leaves everything alone.
+
 ### Schedules
 
 A schedule is a cron expression with the time zone of the browser it was written in. Debian on a phone is always on UTC,
@@ -266,7 +269,6 @@ then prefers.
 
 ## Not done
 
-- Starting apps by itself after the machine restarts. For now that's one tap.
 - One home screen for several servers.
 - Changing the token without restarting phoned.
 - Several people with different rights. That would be another product.

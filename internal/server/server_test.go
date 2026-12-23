@@ -410,6 +410,45 @@ func TestReboot(t *testing.T) {
 	p.status("two", "running")
 }
 
+// After a restart, the apps chosen for it start by themselves, even if they
+// weren't running. Restarting only phoned leaves everything as it is.
+func TestBoot(t *testing.T) {
+	p := start(t)
+	for _, n := range []string{"chosen", "chosen-off", "other"} {
+		p.call("POST", "/api/apps", map[string]any{"name": n, "cmd": "sleep 300"}, nil)
+		p.status(n, "running")
+	}
+	for _, n := range []string{"chosen", "chosen-off"} {
+		var a state.App
+		if p.call("PATCH", "/api/apps/"+n, map[string]any{"boot": true}, &a); !a.Boot || a.Cmd != "sleep 300" {
+			t.Errorf("%s: %+v", n, a)
+		}
+	}
+	p.call("POST", "/api/apps/chosen-off/action", map[string]string{"action": "stop"}, nil)
+	p.status("chosen-off", "stopped")
+	if ids, err := p.s.sup.Boot(); err != nil || len(ids) > 0 {
+		t.Errorf("only phoned restarted: %v %v", ids, err)
+	}
+	p.status("chosen-off", "stopped")
+
+	exec.Command("tmux", "kill-server").Run()
+	p.status("chosen", "killed")
+	if ids, err := p.s.sup.Boot(); err != nil || strings.Join(ids, " ") != "chosen chosen-off" {
+		t.Errorf("after a restart: %v %v", ids, err)
+	}
+	p.status("chosen", "running")
+	p.status("chosen-off", "running")
+	p.status("other", "killed")
+
+	p.call("PATCH", "/api/apps/chosen", map[string]any{"boot": false}, nil)
+	p.call("PATCH", "/api/apps/chosen-off", map[string]any{"boot": false}, nil)
+	exec.Command("tmux", "kill-server").Run()
+	p.status("chosen", "killed")
+	if ids, err := p.s.sup.Boot(); err != nil || len(ids) > 0 {
+		t.Errorf("nothing chosen: %v %v", ids, err)
+	}
+}
+
 func TestTerminal(t *testing.T) {
 	p := start(t)
 	var win struct{ ID string }

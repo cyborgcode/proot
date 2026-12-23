@@ -36,6 +36,7 @@ type AppView struct {
 	Cmd         string `json:"cmd"`
 	Cwd         string `json:"cwd,omitempty"`
 	Autorestart string `json:"autorestart"`
+	Boot        bool   `json:"boot,omitempty"`
 	Schedule    string `json:"schedule,omitempty"`
 	Web         string `json:"web,omitempty"`
 	Path        string `json:"path,omitempty"`
@@ -105,7 +106,7 @@ func (s *Supervisor) Views() ([]AppView, error) {
 func view(app state.App, live state.Live) AppView {
 	v := AppView{
 		ID: app.ID, Name: app.Name, Kind: app.EffectiveKind(), Icon: app.Icon, Color: app.Color,
-		Cmd: app.Cmd, Cwd: app.Cwd, Autorestart: app.Autorestart, Schedule: app.Schedule,
+		Cmd: app.Cmd, Cwd: app.Cwd, Autorestart: app.Autorestart, Boot: app.Boot, Schedule: app.Schedule,
 		Web: app.Web, Path: app.Path, Catalog: app.Catalog,
 		Status: live.Status, HasWindow: live.Wrapper,
 	}
@@ -178,6 +179,34 @@ func (s *Supervisor) Get(id string) (state.App, state.Live, error) {
 // Start starts an app and returns once it's on its way. If it's running
 // already there is nothing to do.
 func (s *Supervisor) Start(id string) error { return s.begin(id, false) }
+
+// Boot starts the apps chosen for that, and returns their ids. It's for when
+// phoned itself starts. If any app is running, then only phoned was restarted,
+// and whatever is stopped was stopped by its owner.
+func (s *Supervisor) Boot() ([]string, error) {
+	views, err := s.Views()
+	if err != nil {
+		return nil, err
+	}
+	for _, v := range views {
+		if v.HasWindow {
+			return nil, nil
+		}
+	}
+	var started []string
+	var failed []error
+	for _, v := range views {
+		if !v.Boot || v.Status == state.StatusNotInstalled || v.Status == state.StatusInstallFailed {
+			continue
+		}
+		if err := s.Start(v.ID); err != nil {
+			failed = append(failed, fmt.Errorf("%s: %w", v.Name, err))
+			continue
+		}
+		started = append(started, v.ID)
+	}
+	return started, errors.Join(failed...)
+}
 
 // Restart starts an app over, whatever it is doing.
 func (s *Supervisor) Restart(id string) error { return s.begin(id, true) }

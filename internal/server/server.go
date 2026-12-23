@@ -138,6 +138,12 @@ func (s *Server) ListenAndServe() error {
 		log.Print(err)
 	}
 	s.welcome(os.Stdout, at)
+	go func() { // now that they can find out where phoned is
+		if _, err := s.sup.Boot(); err != nil {
+			log.Print("starting apps: ", err)
+		}
+		s.changed()
+	}()
 	srv := &http.Server{Handler: s.routes(), ReadHeaderTimeout: 20 * time.Second}
 	return srv.Serve(ln)
 }

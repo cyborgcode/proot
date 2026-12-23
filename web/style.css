@@ -201,6 +201,13 @@ button.words { background: none; padding: 0; min-height: 0; border-radius: 6px; 
 .row.bad .words small { color: var(--bad); }
 .nums { display: grid; text-align: right; font-variant-numeric: tabular-nums; }
 .nums b { font-weight: 600; }
+.boot > * + * { border-top: 1px solid var(--line); }
+.boot > .row { flex-wrap: nowrap; justify-content: flex-start; align-items: center; gap: 13px; padding: 9px 14px; min-height: 58px; }
+.rows > .hint { padding: 12px 14px; color: var(--dim); font-size: 14px; }
+.switch { appearance: none; flex: none; width: 48px; height: 29px; min-height: 0; padding: 0; border: 0; border-radius: 99px; background: #3a445c; position: relative; cursor: pointer; transition: background .15s; }
+.switch::before { content: ""; position: absolute; inset: 3px auto auto 3px; width: 23px; height: 23px; border-radius: 50%; background: #fff; transition: translate .15s; }
+.switch:checked { background: var(--solid); }
+.switch:checked::before { translate: 19px; }
 .row > .i { color: var(--dim); width: 20px; }
 .get { min-height: 34px; padding: 5px 16px; border-radius: 99px; color: var(--accent); font-size: 14px; }
 .get.primary { background: var(--solid); color: #fff; }

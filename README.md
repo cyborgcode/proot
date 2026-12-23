@@ -105,14 +105,25 @@ instead. That closes your apps too, but one tap brings them back.
   ```
 
   `proot-distro kill debian` stops it, and all your apps with it.
-- **When the phone restarts:** install [Termux:Boot](https://f-droid.org/packages/com.termux.boot/), open it once, and
-  save this as `~/.termux/boot/phoned` in Termux. Your home screen then offers to start your apps again.
 
-  ```sh
-  #!/data/data/com.termux/files/usr/bin/sh
-  termux-wake-lock
-  proot-distro login --detach debian -- phoned serve --listen 0.0.0.0:8689
-  ```
+### Start on boot
+
+1. In phoned, open **Settings → Start on boot** and switch on the apps that should start by themselves.
+2. For phoned itself, install [Termux:Boot](https://f-droid.org/packages/com.termux.boot/) from the same place as
+   Termux, and open it once.
+3. Paste this in Termux, not in Debian:
+
+   ```sh
+   mkdir -p ~/.termux/boot && cat >~/.termux/boot/phoned <<'END'
+   #!/data/data/com.termux/files/usr/bin/sh
+   termux-wake-lock
+   proot-distro login --detach debian -- phoned serve --listen 0.0.0.0:8689
+   END
+   chmod +x ~/.termux/boot/phoned
+   ```
+
+After a restart, unlock the phone once: Android starts nothing before that. For the apps you didn't choose, your home
+screen offers to start those that were running.
 
 ### See the battery
 
@@ -143,8 +154,8 @@ Get **Online** from phoned's store and open it. It takes you through the rest:
 Only your own devices get in, and everything travels encrypted. On an Android phone Online leaves the VPN alone, so
 that stays free for something else.
 
-After the phone restarts, Online has to be opened again, like your other apps. Until then nobody gets in from outside,
-you included.
+After the phone restarts, nobody gets in from outside until Online runs again, you included. So switch it on under
+[Start on boot](#start-on-boot).
 
 If you'd rather do without it, an SSH tunnel works too: `ssh -L 8689:127.0.0.1:8689 -L 8700:127.0.0.1:8700 you@server`.
 Each web app has a port of its own, from 8700 up.
@@ -177,7 +188,7 @@ included.
   `apt install -y tzdata && ln -sf /usr/share/zoneinfo/Europe/Paris /etc/localtime`. Schedules always use the time where
   you wrote them.
 - **It's all tmux underneath.** If phoned ever stops, your apps carry on, and `tmux attach` shows them.
-- **Not there yet:** starting your apps by itself after a restart, and one home screen for several servers.
+- **Not there yet:** one home screen for several servers.
 
 ## How it works
 

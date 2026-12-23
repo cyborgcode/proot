@@ -245,6 +245,20 @@ Views.settings = (win) => {
     h("p", "Get a push message when an app crashes or Android closes it. Install the ", h("a", { href: "https://ntfy.sh", target: "_blank", rel: "noreferrer" }, "ntfy app"), ", subscribe to a topic only you know, and enter it here."),
     h("div.join", topic, h("button.primary", "Save")));
 
+  /* Which apps start by themselves. The list is only made anew when it differs, so that a switch keeps its focus. */
+  const boot = h("div.boot");
+  const drawBoot = () => {
+    const apps = S.apps.filter((a) => !["not-installed", "installing", "install-failed"].includes(a.status)), look = JSON.stringify(apps.map((a) => [a.id, a.name, a.icon, a.color]));
+    if (boot.look !== look) {
+      boot.look = look;
+      boot.replaceChildren(...(apps.length ? apps.map((a) => {
+        const box = h("input.switch", { type: "checkbox", role: "switch", "data-id": a.id, "aria-label": `Start ${a.name} on boot` });
+        box.addEventListener("change", async () => { box.disabled = true; if (!(await attempt(() => api("PATCH", "/api/apps/" + a.id, { boot: box.checked })))) box.checked = !box.checked; box.disabled = false; });
+        return h("label.row.tap", tile(a), h("div.words", h("b", a.name)), box);
+      }) : [h("p.blank", "Your apps will be listed here.")]));
+    }
+    for (const box of boot.querySelectorAll("input")) if (!box.disabled) box.checked = !!S.app(box.dataset.id)?.boot;
+  };
   const size = h("output", fontSize());
   const step = (by) => () => {
     const n = Math.min(24, Math.max(8, +size.textContent + by));
@@ -257,6 +271,10 @@ Views.settings = (win) => {
   body.append(
     group("Name", naming),
     group("Wallpaper", papers),
+    group("Start on boot",
+      h("p.hint", `These apps start by themselves when phoned starts after ${S.host.android ? "the phone" : "the machine"} restarts. `,
+        S.host.android && ["phoned itself needs Termux:Boot for that. ", h("a", { href: "https://github.com/cyborgcode/proot#start-on-boot", target: "_blank", rel: "noreferrer" }, "How to set it up")]),
+      boot),
     group("Alerts", alerts),
     group("Display",
       row("Terminal text size", null, h("div.stepper", h("button", { "aria-label": "Smaller", onclick: step(-1) }, icon("minus")), size, h("button", { "aria-label": "Bigger", onclick: step(1) }, icon("plus")))),
@@ -269,6 +287,7 @@ Views.settings = (win) => {
       } }, icon("signout"), "Sign out"))));
   const draw = () => {
     mark(document.documentElement.dataset.wallpaper);
+    drawBoot();
     link.textContent = S.live ? `${S.host.name || "Connected"}, at ${location.host}` + (S.rtt != null ? `. Answers in ${S.rtt} ms.` : ".") : "Reconnecting";
     about.textContent = `Version ${S.host.version || "?"}` + (S.host.arch ? `, ${S.host.arch}` : "");
   };

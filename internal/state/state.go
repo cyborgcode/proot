@@ -44,6 +44,8 @@ type App struct {
 	Cwd         string            `json:"cwd,omitempty"`
 	Env         map[string]string `json:"env,omitempty"`
 	Autorestart string            `json:"autorestart"` // "off" | "on-crash" | "always"
+	// Boot is set for apps that start by themselves after a restart.
+	Boot bool `json:"boot,omitempty"`
 	// Schedule is an optional 5-field cron expression; the agent starts
 	// the app at each firing if it isn't already running.
 	Schedule string `json:"schedule,omitempty"`
