@@ -184,7 +184,10 @@ phone is slower than the computers it was made for:
 
 - **Speech.** Ringback starts a program for every sentence and compiles another one for listening. Here both are models
   in one ready-made package, sherpa-onnx, loaded while the phone rings and dropped five minutes after the call. They need
-  about 450 MB in between. The model that listens gets confused by silence, so a small one finds the speech first.
+  about 650 MB in between. The model that listens gets confused by silence, so a small one finds the speech first.
+- **Sound.** By itself PJSIP would talk over Speex, which is outdated, leave out quiet parts and cut everything above
+  8 kHz. The app puts Opus first and works at 48 kHz, because the crispness of a voice is up there. How many steps the
+  voice model takes for a sentence depends on how fast the server turned out to be.
 - **PJSIP** makes the calls, and has to be compiled. Leaving out sound cards, video and rare codecs makes that a matter
   of minutes. The file that connects it to Python isn't optimized, because that takes most of the time and gains nothing.
 - **Linphone's certificate is checked.** Ringback skips that, and then anyone in between could listen in.

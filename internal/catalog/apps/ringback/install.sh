@@ -1,6 +1,6 @@
 # The engine is Ringback's, and the calls themselves are made by PJSIP, which
 # nobody offers ready-made for phones. Only the parts of it that calls need get
-# compiled. Speech comes from sherpa-onnx, with the voice "lessac" from Piper,
+# compiled. Speech comes from sherpa-onnx, with the voices of Supertonic 3,
 # Silero to notice when somebody speaks, and Moonshine to understand it.
 need_python
 need_pkg ca-certificates bzip2
@@ -29,8 +29,8 @@ model() {
 	rm model.tar.bz2
 	touch "models/$1/.done-$3"
 }
-model voice "$models/tts-models/vits-piper-en_US-lessac-medium.tar.bz2" \
-	9e3febfacf0abf4270172d2958bcec246032b7e88efc2720840cc80c93de334e
+model voice "$models/tts-models/sherpa-onnx-supertonic-3-tts-int8-2026-05-11.tar.bz2" \
+	82fa96f91c4ef8abaae3a14a3f4153facf88bed821d1f7331cec2700f432c427
 model ears "$models/asr-models/sherpa-onnx-moonshine-base-en-int8.tar.bz2" \
 	21870cecaa2e44e4e2bf63e02d1072bed183ccd10284871353bd9d24dad14e5e
 [ -f models/vad.onnx ] || fetch "$models/asr-models/silero_vad.onnx" \

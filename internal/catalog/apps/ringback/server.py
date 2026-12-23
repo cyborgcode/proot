@@ -26,6 +26,7 @@ from pathlib import Path
 
 HERE = Path(os.environ["APP_DIR"])
 ACCOUNT = HERE / "account.json"
+VOICE = HERE / "voice"  # the number of the voice that was chosen
 TMP = HERE / "tmp"  # what's said in a call passes through here
 shutil.rmtree(TMP, ignore_errors=True)
 TMP.mkdir(mode=0o700)
@@ -44,10 +45,52 @@ from starlette.responses import FileResponse, JSONResponse  # noqa: E402
 PER_HOUR = 10    # calls, in case Claude or whoever has the key goes wild
 FORGOTTEN = 120  # seconds without a word from Claude until we hang up
 KEEP = 300       # seconds that the models stay in memory after a call
+RATE = 48000     # of the sound in calls
+VOICES = 10
+SAMPLE = "Hi, it's Claude. Your backup is done, and nothing needs your attention. Would you like to hear the details?"
 
 
 def log(text):
     print(time.strftime("%b %e %H:%M"), "", text, flush=True)
+
+
+class Endpoint(voice_agent.pj.Endpoint):
+    """The engine's calls, set up for the best sound."""
+
+    def libInit(self, config):
+        # Or it leaves out what it takes for silence, and with that the soft
+        # beginnings and ends of words.
+        config.medConfig.noVad = True
+        # Its mixer, which cuts off all sound above half of this. Ringback counts on
+        # 16000, where every "s" gets dull; tail_rms and hear make up for that.
+        config.medConfig.clockRate = RATE
+        super().libInit(config)
+        # The phone takes the first one it knows. By itself PJSIP would begin
+        # with Speex, which Opus replaced long ago.
+        best = ["opus/48000", "speex/16000", "G722/16000", "PCMU/8000", "PCMA/8000"]
+        for codec in self.codecEnum2():
+            place = [i for i, name in enumerate(best) if codec.codecId.startswith(name)]
+            self.codecSetPriority(codec.codecId, 250 - 10 * place[0] if place else 0)
+        opus = self.getCodecOpusConfig()
+        opus.bit_rate = 48000
+        opus.complexity = 8
+        opus.packet_loss = 15  # adds what it takes to patch small gaps
+        self.setCodecOpusConfig(opus)
+
+
+voice_agent.pj.Endpoint = Endpoint
+tail_rms = voice_agent._tail_rms
+voice_agent._tail_rms = lambda path, seconds=0.25: tail_rms(path, seconds * RATE / 16000)
+
+
+def to_16000(sound, rate):
+    """Sound as the models that listen want it."""
+    if rate == 16000:
+        return sound
+    step = rate // 16000
+    at = numpy.arange(-16 * step, 16 * step + 1)
+    soften = numpy.sinc(at / step * 0.92) * numpy.hanning(len(at))  # what doesn't fit would become noise
+    return numpy.convolve(sound, soften / soften.sum(), "same")[::step].astype(numpy.float32)
 
 
 class Speech:
@@ -58,6 +101,15 @@ class Speech:
         self.models = None
         self.early = {}  # what is being prepared: text -> a future file
         self.pool = ThreadPoolExecutor(1)
+        self.steps = 5  # more sound better and take longer
+        try:
+            self.voice = int(VOICE.read_text()) % VOICES
+        except (OSError, ValueError):
+            self.voice = 0
+
+    def choose(self, voice):
+        self.voice = voice
+        VOICE.write_text(str(voice))
 
     def load(self):
         with self.lock:
@@ -65,9 +117,12 @@ class Speech:
                 voice, ears = HERE / "models/voice", HERE / "models/ears"
                 self.models = (
                     sherpa_onnx.OfflineTts(sherpa_onnx.OfflineTtsConfig(model=sherpa_onnx.OfflineTtsModelConfig(
-                        vits=sherpa_onnx.OfflineTtsVitsModelConfig(
-                            model=str(voice / "en_US-lessac-medium.onnx"), tokens=str(voice / "tokens.txt"),
-                            data_dir=str(voice / "espeak-ng-data")),
+                        supertonic=sherpa_onnx.OfflineTtsSupertonicModelConfig(
+                            duration_predictor=str(voice / "duration_predictor.int8.onnx"),
+                            text_encoder=str(voice / "text_encoder.int8.onnx"),
+                            vector_estimator=str(voice / "vector_estimator.int8.onnx"),
+                            vocoder=str(voice / "vocoder.int8.onnx"), tts_json=str(voice / "tts.json"),
+                            unicode_indexer=str(voice / "unicode_indexer.bin"), voice_style=str(voice / "voice.bin")),
                         num_threads=2))),
                     sherpa_onnx.OfflineRecognizer.from_moonshine(
                         preprocessor=str(ears / "preprocess.onnx"), encoder=str(ears / "encode.int8.onnx"),
@@ -85,17 +140,40 @@ class Speech:
     def prepare(self, text):
         self.early[text] = self.pool.submit(self.record, text)
 
-    def record(self, text):
-        sound = self.load()[0].generate(text)
-        samples = numpy.asarray(sound.samples, dtype=numpy.float32)
-        if not len(samples):  # nothing that can be said, like "..."
-            samples = numpy.zeros(sound.sample_rate or 22050, dtype=numpy.float32)
+    def record(self, text, voice=None):
+        how = sherpa_onnx.GenerationConfig()
+        how.sid = self.voice if voice is None else voice
+        how.num_steps = self.steps
+        how.speed = 1.05
+        how.extra["lang"] = "en"
+        speaker = self.load()[0]
+        started, samples, rate = time.time(), numpy.zeros(0, numpy.float32), 44100
+        if re.search(r"\w", text):  # or there is nothing to say, like in "..."
+            sound = speaker.generate(text, how)
+            samples, rate = numpy.asarray(sound.samples, dtype=numpy.float32), sound.sample_rate or rate
+        took, length = time.time() - started, len(samples) / rate
+        if length > 1.5:
+            # As good as this server can do it without a long pause.
+            self.steps = min(8, max(4, int(self.steps * 0.3 / (took / length))))
+            # Every sentence equally loud: by its louder parts, without the pauses.
+            parts = samples[:len(samples) // 1024 * 1024].reshape(-1, 1024)
+            loud = float(numpy.percentile(numpy.sqrt((parts ** 2).mean(axis=1)), 80))
+            samples = samples * min(0.16 / max(loud, 1e-4), 0.92 / max(float(abs(samples).max()), 1e-4))
+        pause = numpy.zeros(rate // 5, numpy.float32)  # the line needs a moment to begin
+        samples = numpy.concatenate([pause, samples, pause])
         path = voice_agent.tempfile.mktemp(suffix=".wav")
         with wave.open(path, "wb") as w:
             w.setnchannels(1)
             w.setsampwidth(2)
-            w.setframerate(sound.sample_rate or 22050)
+            w.setframerate(rate)
             w.writeframes((samples.clip(-1, 1) * 32767).astype("<i2").tobytes())
+        return path
+
+    def sample(self, voice):
+        """A recording of a voice, to choose by."""
+        path = TMP / f"sample-{voice}.wav"
+        if not path.exists():
+            os.replace(self.record(SAMPLE, voice), path)
         return path
 
     def say(self, text):
@@ -108,6 +186,7 @@ class Speech:
         with wave.open(path, "rb") as w:
             rate, sound = w.getframerate(), w.readframes(w.getnframes())
         sound = numpy.frombuffer(sound, dtype="<i2").astype(numpy.float32) / 32768
+        sound, rate = to_16000(sound, rate), 16000
         ears = self.load()[1]
         finder = sherpa_onnx.VoiceActivityDetector(sherpa_onnx.VadModelConfig(
             silero_vad=sherpa_onnx.SileroVadModelConfig(
@@ -323,14 +402,15 @@ async def get_conversation() -> str:
 
 def state():
     return JSONResponse({"user": phone.user, "now": phone.now, "result": phone.result,
-                         "talking": phone.talking() or phone.busy > 0}, headers={"Cache-Control": "no-store"})
+                         "voice": speech.voice, "talking": phone.talking() or phone.busy > 0}, headers={"Cache-Control": "no-store"})
 
 
 @mcp.custom_route("/", methods=["GET"])
 async def page(request):
     return FileResponse(HERE / "page.html", headers={
         "Cache-Control": "no-cache", "Referrer-Policy": "no-referrer",
-        "Content-Security-Policy": "default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"})
+        "Content-Security-Policy": "default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
+                                   "media-src 'self'"})
 
 
 @mcp.custom_route("/state", methods=["GET"])
@@ -359,6 +439,31 @@ async def set_account(request):
     # The engine takes its account at the start.
     asyncio.get_running_loop().call_later(0.3, functools.partial(os.execv, sys.executable, [sys.executable, *sys.argv]))
     return JSONResponse({"user": user})
+
+
+def which(value):
+    return int(value) if re.fullmatch(r"\d", str(value), re.ASCII) else None
+
+
+@mcp.custom_route("/voice", methods=["POST"])
+async def set_voice(request):
+    voice = which((await request.json()).get("voice"))
+    if voice is None:
+        return JSONResponse({"error": "There's no such voice."}, 400)
+    speech.choose(voice)
+    return state()
+
+
+@mcp.custom_route("/sample", methods=["GET"])
+async def get_sample(request):
+    voice = which(request.query_params.get("voice"))
+    if voice is None:
+        return JSONResponse({"error": "There's no such voice."}, 400)
+    if phone.talking() or phone.busy:  # it would slow down the call
+        return JSONResponse({"error": "There's a call right now. Try again after it."}, 409)
+    phone.touched = time.time()  # keeps the models for the next one
+    path = await asyncio.get_running_loop().run_in_executor(speech.pool, speech.sample, voice)
+    return FileResponse(path, media_type="audio/wav", headers={"Cache-Control": "no-store"})
 
 
 @mcp.custom_route("/try", methods=["POST"])

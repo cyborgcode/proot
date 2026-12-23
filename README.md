@@ -198,7 +198,7 @@ Then tell Claude: "Call me and tell me a joke."
 - What you say is turned into text on your server, and Claude gets the text. It works in English only.
 - It's more like a walkie-talkie than a person: there's a pause before each answer.
 - Focus and silent mode can keep the phone from ringing. For what really matters, have Claude write to you as well.
-- This is new. It has been tried with a stand-in for Linphone, and not yet with the real one.
+- There are ten voices. Listen to them on Ringback's page and pick one.
 
 The calls are made by [Ringback](https://github.com/mohitbadwal/ringback) and [PJSIP](https://www.pjsip.org), and
 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) speaks and listens.
