@@ -96,6 +96,111 @@ func door(t *testing.T) (o *online, url string, sign func(token string)) {
 	return o, srv.URL, sign
 }
 
+// calls is a stand-in for Ringback, on the socket that phoned gives it. It
+// answers the same way.
+func calls(t *testing.T) (install, stop func()) {
+	dir, err := os.MkdirTemp("", "on") // short: socket paths have a limit
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	t.Setenv("PHONED_DIR", dir)
+	if err := config.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("unix", config.SockFile("ringback"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := "" // the first to look finds nobody signed in
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/state" {
+			json.NewEncoder(w).Encode(m{"user": user})
+			user = "me"
+			return
+		}
+		b, _ := io.ReadAll(r.Body)
+		json.NewEncoder(w).Encode(m{"rang": string(b), "path": r.Method + " " + r.URL.Path, "headers": r.Header})
+	})}
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close() })
+	return func() {
+		os.MkdirAll(config.AppDir("ringback"), 0o700)
+		os.WriteFile(config.InstallMark("ringback"), []byte("1\n"), 0o600)
+	}, func() { srv.Close() }
+}
+
+// Calls have an address, a key and a switch of their own.
+func TestDoorForCalls(t *testing.T) {
+	o, url, sign := door(t)
+	sign("secret")
+	install, stop := calls(t)
+	const call = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"call_start","arguments":{"opening_line":"hi"}}}`
+	if err := o.change(func(s *settings) { s.Claude, s.Send = true, true }); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, _ := send(t, "POST", url+"/calls", call, "Authorization", "Bearer "+o.set.Key); code != 404 {
+		t.Errorf("open before the owner said so: %d", code)
+	}
+	if err := o.change(func(s *settings) { s.Calls = true }); err != nil {
+		t.Fatal(err)
+	}
+	chats, key := "Bearer "+o.set.Key, "Bearer "+o.set.CallsKey
+	if len(o.set.CallsKey) < 26 || chats == key {
+		t.Fatalf("the keys are %q and %q", chats, key)
+	}
+	for _, c := range []struct {
+		path, key string
+		code      int
+	}{{"/calls", "", 401}, {"/calls", chats, 401}, {"/mcp", key, 401}, {"/calls", key, 200}, {"/mcp", chats, 200}, {"/calls/state", key, 404}, {"/state", key, 404}} {
+		if code, _, _ := send(t, "POST", url+c.path, call, "Authorization", c.key); code != c.code {
+			t.Errorf("%s with %q: %d", c.path, c.key, code)
+		}
+	}
+	if o.called.IsZero() || o.used.IsZero() {
+		t.Error("nobody noticed the visits")
+	}
+
+	ring := func() string {
+		_, body, _ := send(t, "POST", url+"/calls", call, "Authorization", key, "Accept", "text/event-stream", "Cookie", "a=b")
+		return body
+	}
+	if s := ring(); !strings.Contains(s, "isn't installed") || !strings.Contains(s, `"isError":true`) {
+		t.Errorf("without Ringback: %s", s)
+	}
+	if err := checkRingback(t.Context()); err != errMissing {
+		t.Errorf("without Ringback: %v", err)
+	}
+	install()
+	s := ring()
+	for _, want := range []string{`"path":"POST /mcp"`, "call_start", "opening_line", `"Accept":["text/event-stream"]`} {
+		if !strings.Contains(s, want) {
+			t.Errorf("Ringback got %s, without %s", s, want)
+		}
+	}
+	for _, secret := range []string{"Bearer", "Cookie", o.set.CallsKey} {
+		if strings.Contains(s, secret) {
+			t.Errorf("Ringback got %q: %s", secret, s)
+		}
+	}
+	if err := checkRingback(t.Context()); err != errSignedOut {
+		t.Errorf("before signing in: %v", err)
+	}
+	if err := checkRingback(t.Context()); err != nil {
+		t.Errorf("ready: %v", err)
+	}
+	stop()
+	if s := ring(); !strings.Contains(s, "isn't running") {
+		t.Errorf("without a running Ringback: %s", s)
+	}
+	if err := o.change(func(s *settings) { s.Calls = false }); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, _ := send(t, "POST", url+"/calls", call, "Authorization", key); code != 404 {
+		t.Errorf("still open: %d", code)
+	}
+}
+
 func send(t *testing.T, method, url, body string, headers ...string) (int, string, http.Header) {
 	t.Helper()
 	req, err := http.NewRequest(method, url, strings.NewReader(body))
@@ -488,6 +593,26 @@ func TestSetup(t *testing.T) {
 	}
 	if s := published(); strings.Contains(s, "AllowFunnel") || !strings.Contains(s, home) {
 		t.Errorf("published after that: %s", s)
+	}
+
+	// Calls open the same door, without the chats.
+	v = ask("POST", "/set", `{"calls": true}`)
+	if v.Claude.Claude || v.Claude.URL != "" || !v.Claude.Calls || v.Claude.CallsURL != "https://"+host+"/calls" || len(v.Claude.CallsKey) < 26 || v.Claude.CallsKey == key {
+		t.Errorf("calls: %+v", v.Claude)
+	}
+	if s := published(); !strings.Contains(s, public) {
+		t.Errorf("published for calls: %s", s)
+	}
+	until("look at Ringback", func(v view) bool { return v.Claude.Ringback == "missing" })
+	callsKey := v.Claude.CallsKey
+	if v = ask("POST", "/set", `{"newCallsKey": true}`); v.Claude.CallsKey == callsKey || len(v.Claude.CallsKey) < 26 || v.Claude.Key != key {
+		t.Errorf("a new key for calls: %+v", v.Claude)
+	}
+	if v = ask("POST", "/set", `{"calls": false}`); v.Claude.Calls || v.Claude.CallsURL != "" {
+		t.Errorf("no more calls: %+v", v.Claude)
+	}
+	if s := published(); strings.Contains(s, "AllowFunnel") {
+		t.Errorf("published after calls: %s", s)
 	}
 
 	if v = ask("POST", "/set", `{"signOut": true}`); v.State != "signin" || v.Home.Link != "" {

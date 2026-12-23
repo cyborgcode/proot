@@ -35,7 +35,7 @@ pretend server behind it, so tap whatever you like.
 - **A real terminal.** With tabs, scrollback, copy and paste, and the keys that phone keyboards don't have.
 - **Web apps in their place.** The pages of your apps open inside phoned, behind the same sign-in, on every device.
 - **From anywhere.** The app Online connects your other devices, wherever they are. It can also let Claude look things up
-  in your chats. [How that works](#open-it-from-anywhere)
+  in your chats, or call you on the phone. [How that works](#open-it-from-anywhere)
 - **It looks after things.** When an app crashes you see its last words, and can get a message on your phone through
   [ntfy](https://ntfy.sh). When Android closes everything, one tap starts it all again.
 - **It's fast.** On top of your connection, a key press takes a millisecond or two. Nothing is sent while nothing
@@ -175,6 +175,29 @@ included.
   the key. phoned, its terminal and your other apps stay closed.
 - Claude can search and read all your chats. Sending is off until you turn it on.
 - **Disconnect Claude** closes the address right away.
+
+### Let Claude call you
+
+With **Ringback** from the store, Claude can ring your phone and talk with you. The calls go through the free app
+[Linphone](https://www.linphone.org) over the internet, so they cost nothing.
+
+1. Install Linphone on the phone that should ring, and make a free account there.
+2. Get Ringback from phoned's store. It compiles a part of itself, so give it a few minutes. Then open it, enter the
+   same account, and tap **Call me now**.
+3. In Online, tap **Let Claude call me**, and add the address and the key it shows to Claude's
+   [connectors](https://claude.ai/customize/connectors).
+
+Then tell Claude: "Call me and tell me a joke."
+
+- The calls have an address and a key of their own, which lead only to Ringback. Whoever has that key can ring you, up
+  to ten times an hour, and nothing else.
+- What you say is turned into text on your server, and Claude gets the text. It works in English only.
+- It's more like a walkie-talkie than a person: there's a pause before each answer.
+- Focus and silent mode can keep the phone from ringing. For what really matters, have Claude write to you as well.
+- This is new. It has been tried with a stand-in for Linphone, and not yet with the real one.
+
+The calls are made by [Ringback](https://github.com/mohitbadwal/ringback) and [PJSIP](https://www.pjsip.org), and
+[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) speaks and listens.
 
 ## Good to know
 

@@ -276,6 +276,9 @@ func (w *wrapper) prepareInstall(app state.App, entry catalog.Entry) (string, er
 	// env file is the script's to write.
 	os.Remove(config.InstallMark(app.ID))
 	os.Remove(config.EnvFile(app.ID))
+	if err := entry.CopyFiles(dir); err != nil {
+		return "", err
+	}
 	script := filepath.Join(dir, ".install.sh")
 	return script, os.WriteFile(script, []byte(entry.Script), 0o700)
 }

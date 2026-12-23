@@ -1,6 +1,6 @@
 # Make an app for the store
 
-A store app is a folder with two small text files:
+A store app is a folder with two small text files, and any others it needs:
 
 - **`app.json`** says what the app is called, how to start it, and where its page is.
 - **`install.sh`** gets everything it needs, the way you'd do it by hand.
@@ -94,6 +94,7 @@ The easiest way to make your own is to copy one that works in a similar way:
 | a program to download | [`memos`](../internal/catalog/apps/memos), [`sync`](../internal/catalog/apps/sync) |
 | a Node.js package | [`nodered`](../internal/catalog/apps/nodered), [`claude`](../internal/catalog/apps/claude) |
 | a Python package | [`jupyter`](../internal/catalog/apps/jupyter) |
+| a program that you wrote yourself | [`ringback`](../internal/catalog/apps/ringback) |
 | a Debian package | [`commander`](../internal/catalog/apps/commander), [`htop`](../internal/catalog/apps/htop) |
 | something that asks questions while installing | [`beeper`](../internal/catalog/apps/beeper) |
 
@@ -159,6 +160,8 @@ It runs as you, in a terminal, in the app's own folder (`$APP_DIR`), which is em
   `mkdir`.
 - Put everything in `$APP_DIR`. That's what gets deleted when someone removes the app.
 - If there's nothing to install, leave the file out. Apps that you share need one.
+- Other files that you put next to `install.sh` are copied to `$APP_DIR` before it runs, each time. That's the place for
+  a small program or page of your own. Folders and hidden files aren't copied.
 
 These commands are ready to use in it:
 

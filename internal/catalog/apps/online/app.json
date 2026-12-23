@@ -1,11 +1,11 @@
 {
   "name": "Online", "version": "1.106.6", "category": "Connect", "order": 105,
   "tagline": "Reach this server from anywhere, and connect Claude",
-  "about": "Opens your home screen, terminal and web apps on your own devices wherever you are, through a private Tailscale network. It can also give Claude an address for your Beeper chats, locked with a key.",
+  "about": "Opens your home screen, terminal and web apps on your own devices wherever you are, through a private Tailscale network. It can also give Claude an address for your Beeper chats, and one for calling you, each locked with a key.",
   "experimental": "It has been tested with stand-ins for Tailscale's servers and Beeper's, not with real accounts yet, so tell us how it goes.",
   "notes": [
     "You sign in to Tailscale once. It's free for personal use, and your other devices need its app too.",
-    "Nothing opens to the internet until you connect Claude, and then only the one address that Claude uses."
+    "Nothing opens to the internet until you connect Claude, and then only the addresses that Claude uses."
   ],
   "size": "45 MB", "homepage": "https://tailscale.com",
   "keeps": "This machine stays in your list at Tailscale until you remove it there.",

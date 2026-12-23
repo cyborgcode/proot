@@ -29,7 +29,9 @@ func (o *online) answer(w http.ResponseWriter, r *http.Request) {
 	o.mu.Unlock()
 	switch {
 	case r.URL.Path == "/mcp" && set.Claude:
-		o.mcp(w, r, set)
+		o.mcp(w, r, set.Key, &o.used, toChats(set.Send))
+	case r.URL.Path == "/calls" && set.Calls:
+		o.mcp(w, r, set.CallsKey, &o.called, toCalls)
 	case r.URL.Path == o.knock:
 		w.WriteHeader(http.StatusNoContent)
 	// Tailscale sets this for people in the owner's network, and removes it
@@ -41,6 +43,90 @@ func (o *online) answer(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// room is an MCP server behind the door.
+type room struct {
+	allows func(tool string) bool
+	refuse string // what Claude hears about the other tools
+	ask    func(ctx context.Context, method string, h http.Header, body []byte) (*http.Response, error)
+	wrong  map[error]string // what Claude hears when ask fails
+}
+
+func toChats(all bool) room {
+	return room{
+		allows: func(tool string) bool { return all || reads(tool) },
+		refuse: "Nothing was done. The owner of this server lets Claude read chats, but not send or change anything. " +
+			"They can allow it in phoned: open the app Online and turn on “Claude may send messages”.",
+		ask: func(ctx context.Context, method string, h http.Header, body []byte) (*http.Response, error) {
+			b, err := findBeeper()
+			if err != nil {
+				return nil, err
+			}
+			return b.ask(ctx, method, "/v0/mcp", h, body)
+		},
+		wrong: map[error]string{
+			errMissing:   "Beeper isn't installed on the server. Its owner can get it from phoned's store.",
+			errSignedOut: "Beeper on the server isn't signed in anymore. Its owner can fix that in phoned's store: Beeper, then Reinstall.",
+			errStopped:   "Beeper isn't running on the server. Its owner can start it in phoned.",
+		},
+	}
+}
+
+var toCalls = room{
+	allows: func(string) bool { return true },
+	ask: func(ctx context.Context, method string, h http.Header, body []byte) (*http.Response, error) {
+		return askRingback(ctx, method, "/mcp", h, body)
+	},
+	wrong: map[error]string{
+		errMissing: "Ringback isn't installed on the server, so it can't call anyone. Its owner can get it from phoned's store.",
+		errStopped: "Ringback isn't running on the server, so it can't call anyone. Its owner can start it in phoned.",
+	},
+}
+
+// Ringback only answers on the socket that phoned gave it, which nobody but
+// the owner's programs can open.
+const ringback = "ringback"
+
+var toRingback = &http.Client{Transport: &http.Transport{
+	DisableCompression: true, DisableKeepAlives: true,
+	DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return new(net.Dialer).DialContext(ctx, "unix", config.SockFile(ringback))
+	},
+}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+func askRingback(ctx context.Context, method, path string, h http.Header, body []byte) (*http.Response, error) {
+	if _, err := os.Stat(config.InstallMark(ringback)); err != nil {
+		return nil, errMissing
+	}
+	req, err := http.NewRequestWithContext(ctx, method, "http://ringback"+path, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header = h
+	res, err := toRingback.Do(req)
+	if err != nil {
+		return nil, errStopped
+	}
+	return res, nil
+}
+
+func checkRingback(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	res, err := askRingback(ctx, "GET", "/state", http.Header{}, nil)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	var state struct{ User string }
+	if json.NewDecoder(res.Body).Decode(&state) != nil {
+		return errStopped
+	}
+	if state.User == "" {
+		return errSignedOut
+	}
+	return nil
+}
+
 // beeper is where Beeper's server is on this machine. Its token is good for
 // everything the account can do, so it stays here: Claude gets a key of ours.
 type beeper struct {
@@ -49,7 +135,7 @@ type beeper struct {
 }
 
 var (
-	errNoBeeper  = errors.New("missing")
+	errMissing   = errors.New("missing")
 	errSignedOut = errors.New("signedout")
 	errStopped   = errors.New("stopped")
 )
@@ -58,7 +144,7 @@ func findBeeper() (b beeper, err error) {
 	dir := cmp.Or(os.Getenv("BEEPER_CLI_CONFIG_DIR"), filepath.Join(config.Home(), ".beeper"))
 	f, err := os.ReadFile(filepath.Join(dir, "targets", "server.json"))
 	if err != nil || json.Unmarshal(f, &b) != nil || b.BaseURL == "" {
-		return b, errNoBeeper
+		return b, errMissing
 	}
 	if b.Auth.AccessToken == "" {
 		return b, errSignedOut
@@ -105,18 +191,19 @@ func checkBeeper(ctx context.Context) error {
 	return res.Body.Close()
 }
 
-// mcp passes messages between Claude and Beeper's MCP server.
-func (o *online) mcp(w http.ResponseWriter, r *http.Request, set settings) {
+// mcp passes messages between Claude and the MCP server in a room, for those
+// who have its key. It notes in used when that was.
+func (o *online) mcp(w http.ResponseWriter, r *http.Request, key string, used *time.Time, to room) {
 	given := strings.TrimSpace(r.Header.Get("Authorization"))
 	if scheme, rest, ok := strings.Cut(given, " "); ok && strings.EqualFold(scheme, "Bearer") {
 		given = strings.TrimSpace(rest)
 	}
-	if set.Key == "" || subtle.ConstantTimeCompare([]byte(given), []byte(set.Key)) != 1 {
+	if key == "" || subtle.ConstantTimeCompare([]byte(given), []byte(key)) != 1 {
 		http.Error(w, "This needs the key.", http.StatusUnauthorized)
 		return
 	}
 	o.mu.Lock()
-	o.used = time.Now()
+	*used = time.Now()
 	o.mu.Unlock()
 
 	var m message
@@ -137,11 +224,10 @@ func (o *online) mcp(w http.ResponseWriter, r *http.Request, set settings) {
 		return
 	}
 	if m.call {
-		allowed := set.Send || reads(m.tool)
+		allowed := to.allows(m.tool)
 		fmt.Printf("%s  Claude: %.60q%s\n", time.Now().Format("Jan 2 15:04"), m.tool, map[bool]string{false: ", refused"}[allowed])
 		if !allowed {
-			m.refuse(w, "Nothing was done. The owner of this server lets Claude read chats, but not send or change anything. "+
-				"They can allow it in phoned: open the app Online and turn on “Claude may send messages”.")
+			m.refuse(w, to.refuse)
 			return
 		}
 	}
@@ -152,21 +238,13 @@ func (o *online) mcp(w http.ResponseWriter, r *http.Request, set settings) {
 			h[name] = v
 		}
 	}
-	b, err := findBeeper()
-	var res *http.Response
-	if err == nil {
-		res, err = b.ask(r.Context(), r.Method, "/v0/mcp", h, m.body)
-	}
+	res, err := to.ask(r.Context(), r.Method, h, m.body)
 	if err != nil {
-		text := map[error]string{
-			errNoBeeper:  "Beeper isn't installed on the server. Its owner can get it from phoned's store.",
-			errSignedOut: "Beeper on the server isn't signed in anymore. Its owner can fix that in phoned's store: Beeper, then Reinstall.",
-			errStopped:   "Beeper isn't running on the server. Its owner can start it in phoned.",
-		}[err]
+		text := cmp.Or(to.wrong[err], err.Error())
 		if m.call {
-			m.refuse(w, cmp.Or(text, err.Error()))
+			m.refuse(w, text)
 		} else {
-			m.fail(w, http.StatusBadGateway, -32000, cmp.Or(text, err.Error()))
+			m.fail(w, http.StatusBadGateway, -32000, text)
 		}
 		return
 	}

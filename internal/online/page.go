@@ -29,8 +29,8 @@ func (o *online) page(w http.ResponseWriter, r *http.Request) {
 		o.do(ctx, nil) // or it shows how things were a moment ago
 	case "POST /set":
 		var ask struct {
-			Claude, Send    *bool
-			NewKey, SignOut bool
+			Claude, Send, Calls          *bool
+			NewKey, NewCallsKey, SignOut bool
 		}
 		if err := json.NewDecoder(r.Body).Decode(&ask); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -51,6 +51,12 @@ func (o *online) page(w http.ResponseWriter, r *http.Request) {
 				}
 				if ask.NewKey {
 					s.Key = ""
+				}
+				if ask.Calls != nil {
+					s.Calls = *ask.Calls
+				}
+				if ask.NewCallsKey {
+					s.CallsKey = ""
 				}
 			})
 		})

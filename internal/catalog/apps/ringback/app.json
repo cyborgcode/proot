@@ -1,0 +1,16 @@
+{
+  "name": "Ringback", "version": "1", "category": "Connect", "order": 107,
+  "tagline": "Lets Claude call you and talk with you",
+  "about": "Your phone rings, you pick up, and Claude talks with you. It calls the free Linphone app over the internet, so it costs nothing. What you say is turned into text on this server.",
+  "experimental": "It has been tested with a stand-in for Linphone, not with a real account yet, so tell us how it goes.",
+  "notes": [
+    "You need a free Linphone account, and the Linphone app on the phone that should ring.",
+    "For Claude, get the app Online too. It gives Claude an address and a key of its own.",
+    "It understands and speaks English only.",
+    "The installer compiles a part of it. That can take several minutes and gets the phone warm."
+  ],
+  "size": "520 MB, and 400 MB for the compiler if it's missing", "homepage": "https://github.com/mohitbadwal/ringback",
+  "keeps": "Your Linphone account stays, only this server forgets it.",
+  "icon": "phone", "color": "#1f8f5a", "kind": "web", "web": "unix:$APP_SOCK", "autorestart": "on-crash",
+  "cmd": "exec \"$APP_DIR/venv/bin/python\" \"$APP_DIR/server.py\""
+}

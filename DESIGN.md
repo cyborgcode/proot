@@ -161,16 +161,35 @@ There are two ways in, on different ports:
 - **Home** is phoned and its web apps, under the same port numbers as at home but with https. Only devices in the owner's
   Tailscale network get there, and they need the token all the same.
 - **The door** is port 443, the only one that can be open to the internet, because that's where Claude comes from. It is
-  open only after the owner has tapped Connect Claude and allowed it at Tailscale. It has one address, `/mcp`, and wants
-  a key that's good for nothing else.
+  open only after the owner has tapped Connect Claude or Let Claude call me, and allowed it at Tailscale. Each of these
+  has one address, `/mcp` or `/calls`, and wants a key that's good for nothing else.
 
-Behind the door is Beeper's MCP server. Beeper's own token is good for the whole account, so it stays on the machine. The
+Behind `/mcp` is Beeper's MCP server. Beeper's own token is good for the whole account, so it stays on the machine. The
 door takes every message apart and puts it together again: what Beeper reads is what was checked. Until the owner allows
 more, only tools with a name like `search_chats` or `get_chat` get through, and all others are answered with an
 explanation.
 
+Behind `/calls` is [Ringback](#ringback), on the socket that only the owner's programs can open. All of its tools get
+through, since all they can do is call the owner.
+
 Tailscale ties both ways to a connection that `phoned online` holds. When that ends, however it ends, they're gone. The
 names of machines with https are in public lists, so this one is called `phoned` for everybody.
+
+### Ringback
+
+This store app lets Claude call its owner. [Ringback](https://github.com/mohitbadwal/ringback) has the engine for that: it
+rings, plays, records, and notices interruptions. The app keeps that part as it is and replaces what's around it, since a
+phone is slower than the computers it was made for:
+
+- **Speech.** Ringback starts a program for every sentence and compiles another one for listening. Here both are models
+  in one ready-made package, sherpa-onnx, loaded while the phone rings and dropped five minutes after the call. They need
+  about 450 MB in between. The model that listens gets confused by silence, so a small one finds the speech first.
+- **PJSIP** makes the calls, and has to be compiled. Leaving out sound cards, video and rare codecs makes that a matter
+  of minutes. The file that connects it to Python isn't optimized, because that takes most of the time and gains nothing.
+- **Linphone's certificate is checked.** Ringback skips that, and then anyone in between could listen in.
+- **Limits.** Ten calls an hour, and it hangs up when Claude hasn't said anything for two minutes.
+
+The Linphone password is in the app's folder, readable only by the owner, because every call needs it.
 
 ## Live updates
 
@@ -226,7 +245,7 @@ phoned includes a terminal, so whoever gets in controls the machine.
   and the page removes it from the address bar.
 - The token, the list of apps, their sockets and what's installed can only be read by you.
 - phoned speaks plain http and leaves encryption to Tailscale, WireGuard or SSH. It shouldn't be on the open internet,
-  with or without https. The one address that [Online](#online) can open there doesn't lead to phoned.
+  with or without https. The two addresses that [Online](#online) can open there don't lead to phoned.
 - Apps run as you and aren't isolated from each other. The store's downloads are checked, but an app can do whatever you
   can.
 
@@ -256,7 +275,8 @@ Things that surprised us, all of them with [proot-distro](https://github.com/ter
 terminals and web pages. It was run with tmux 3.1c, 3.3a, 3.4, 3.5a and 3.6a.
 
 For Online, a small imitation plays Tailscale's program. The real one was tried against its makers' own test server, on a
-PC and under Termux's proot.
+PC and under Termux's proot. Ringback was tried with a second PJSIP as the phone, which answers with a recorded voice,
+declines, hangs up, or shows a wrong certificate.
 
 Every store app's `app.json` and script is checked too. Installing them for real takes a network and a few minutes, so do
 that by hand before a new version of an app goes in.

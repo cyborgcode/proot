@@ -5,8 +5,9 @@
 //   - phoned itself, at the same port numbers as at home but with https. Only
 //     the owner's own devices get there, the ones signed in to that network.
 //   - The door, on port 443. When the owner says so, the whole internet can
-//     knock on it, because that's where Claude comes from. It leads to
-//     Beeper's MCP server, for those who have the key, and to nothing else.
+//     knock on it, because that's where Claude comes from. It leads to the
+//     MCP servers of Beeper and of Ringback, each with a key and a switch of
+//     its own, and to nothing else.
 //
 // Both exist only as long as this program runs.
 package online
@@ -108,9 +109,12 @@ func serve(ctx context.Context, dir, sock string) error {
 
 // settings are what the owner chose on the page.
 type settings struct {
-	Claude bool   `json:"claude"` // the door is open
+	Claude bool   `json:"claude"` // the door is open for the chats
 	Send   bool   `json:"send"`   // Claude may do more than read
 	Key    string `json:"key,omitempty"`
+
+	Calls    bool   `json:"calls"` // the door is open for calls to the owner
+	CallsKey string `json:"callsKey,omitempty"`
 }
 
 // view is what the page shows.
@@ -137,6 +141,10 @@ type view struct {
 		Note   string     `json:"note,omitempty"`
 		Beeper string     `json:"beeper,omitempty"` // what's wrong with it, or "ok"
 		Used   *time.Time `json:"used,omitempty"`
+
+		CallsURL string     `json:"callsUrl,omitempty"`
+		Ringback string     `json:"ringback,omitempty"` // like Beeper
+		Called   *time.Time `json:"called,omitempty"`
 	} `json:"claude"`
 }
 
@@ -165,7 +173,9 @@ type online struct {
 	view view
 	home string    // where the owner's own devices find phoned
 	seen time.Time // when somebody last looked at the page
-	used time.Time // when Claude last came by
+	used time.Time // when Claude last came by for the chats
+
+	called time.Time // and for calls
 }
 
 func newOnline(file string, ts *tailscale) (*online, error) {
@@ -300,6 +310,9 @@ func (o *online) survey(ctx context.Context) (v view, home string) {
 	if used := o.used; !used.IsZero() {
 		v.Claude.Used = &used
 	}
+	if called := o.called; !called.IsZero() {
+		v.Claude.Called = &called
+	}
 	o.mu.Unlock()
 
 	v.State = "starting"
@@ -339,7 +352,7 @@ func (o *online) survey(ctx context.Context) (v view, home string) {
 	o.say("account", "Signed in to Tailscale as "+v.Account+".")
 
 	https := st.can("https") && host != ""
-	public := https && st.can("funnel") && v.Claude.Claude
+	public := https && st.can("funnel") && (v.Claude.Claude || v.Claude.Calls)
 	at := listening()
 	var plan any = struct{}{}
 	if https {
@@ -374,13 +387,21 @@ func (o *online) survey(ctx context.Context) (v view, home string) {
 	}
 
 	switch {
-	case !v.Claude.Claude:
+	case !v.Claude.Claude && !v.Claude.Calls:
 		o.say("door", "Nothing is open to the internet.")
 	case !https || !st.can("funnel"):
 		v.Claude.Ask = o.consent(ctx, "funnel", watched)
 	default:
-		v.Claude.URL = "https://" + host + "/mcp"
-		o.say("door", "Open to the internet, for those who have the key: "+v.Claude.URL)
+		var open []string
+		if v.Claude.Claude {
+			v.Claude.URL = "https://" + host + "/mcp"
+			open = append(open, v.Claude.URL)
+		}
+		if v.Claude.Calls {
+			v.Claude.CallsURL = "https://" + host + "/calls"
+			open = append(open, v.Claude.CallsURL)
+		}
+		o.say("door", "Open to the internet, for those who have the key: "+strings.Join(open, " and "))
 	}
 	if !public {
 		delete(o.errands, "visit")
@@ -394,12 +415,18 @@ func (o *online) survey(ctx context.Context) (v view, home string) {
 		}
 	}
 	if watched {
-		done, err := o.errand(ctx, "beeper", "", 10*time.Second, checkBeeper)
-		switch {
-		case err != nil:
-			v.Claude.Beeper = err.Error()
-		case done:
-			v.Claude.Beeper = "ok"
+		for _, it := range []struct {
+			name  string
+			check func(context.Context) error
+			says  *string
+		}{{"beeper", checkBeeper, &v.Claude.Beeper}, {ringback, checkRingback, &v.Claude.Ringback}} {
+			done, err := o.errand(ctx, it.name, "", 10*time.Second, it.check)
+			switch {
+			case err != nil:
+				*it.says = err.Error()
+			case done:
+				*it.says = "ok"
+			}
 		}
 	}
 	return v, home
@@ -496,6 +523,9 @@ func (o *online) change(fn func(*settings)) error {
 	fn(&o.set)
 	if o.set.Claude && o.set.Key == "" {
 		o.set.Key = rand.Text()
+	}
+	if o.set.Calls && o.set.CallsKey == "" {
+		o.set.CallsKey = rand.Text()
 	}
 	return config.WriteJSON(o.file, o.set)
 }

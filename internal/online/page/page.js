@@ -93,7 +93,7 @@ const Pages = {
     h("p", "Your Tailscale network checks new machines first. Look for “phoned” in its list of machines."),
     out(s.url, "Open the list", ".button.primary")),
 
-  on: (s) => [home(s), claude(s), account(s)],
+  on: (s) => [home(s), claude(s), calls(s), account(s)],
 };
 
 function home({ home, account }) {
@@ -113,6 +113,17 @@ const Trouble = {
   signedout: "Beeper isn't signed in anymore. Reinstall it from the store to sign in again.",
   stopped: "Beeper isn't running. Start it from the home screen.",
 };
+const NoCalls = {
+  missing: "Ringback isn't installed. Get it from the store, and try a call with it first.",
+  signedout: "Ringback doesn't know which phone to call yet. Open it to sign in to Linphone.",
+  stopped: "Ringback isn't running. Start it from the home screen.",
+};
+
+/* Whether the address can be reached from the internet already. */
+function reach(c) {
+  return [c.ready ? h("p.fine", "Claude can reach this server.") : wait("Opening the address to the internet. The first time, this can take ten minutes."), !c.ready && note(c.note) || ""];
+}
+const lastHere = (t) => h("small", t ? "Claude was last here " + ago(t) + "." : "Claude hasn't been here yet.");
 
 function claude({ claude: c }) {
   const it = h("section", h("h1", "Claude and your chats"));
@@ -129,22 +140,45 @@ function claude({ claude: c }) {
   }
   if (Trouble[c.beeper]) it.append(h("p.warn", Trouble[c.beeper]));
   const show = c.ready || open.steps;
-  it.append(c.ready ? h("p.fine", "Claude can reach this server.") : wait("Opening the address to the internet. The first time, this can take ten minutes."), !c.ready && note(c.note) || "",
-    show ? steps(c) : h("button", { id: "steps", onclick: () => { open.steps = true; draw(true); } }, "Show the next steps already"),
+  it.append(...reach(c),
+    show ? steps(c.url, c.key) : h("button", { id: "steps", onclick: () => { open.steps = true; draw(true); } }, "Show the next steps already"),
     h("label", h("span", b("Claude may send messages"), h("small", "Without this, Claude can only search and read. With it, Claude can also send, archive and set reminders in your name. Have it ask you first.")),
       h("input", { type: "checkbox", id: "send", checked: c.send, role: "switch", onchange: (e) => set({ send: e.target.checked }) })),
-    h("small", c.used ? "Claude was last here " + ago(c.used) + "." : "Claude hasn't been here yet."),
+    lastHere(c.used),
     h("div.row", twice("key", "New key", "The old key stops working. In Claude you then have to remove the connector and add it again.", { newKey: true }), off));
   return it;
 }
 
-function steps(c) {
+/* The same for calls, which have an address and a key of their own. */
+function calls({ claude: c }) {
+  const it = h("section", h("h1", "Calls from Claude"));
+  if (!c.calls) {
+    it.append(h("p", "Claude, and Claude Duet, can ring your phone and talk with you. The app Ringback on this server makes the calls."),
+      h("p", "For that, one address opens to the internet. It leads only to Ringback, and only with a key."),
+      c.ringback === "missing" ? h("p.warn", NoCalls.missing) : h("button.primary", { id: "calls", onclick: () => set({ calls: true }) }, "Let Claude call me"));
+    return it;
+  }
+  const off = twice("callsoff", "No more calls", "Claude can't call you anymore, right away. The key stays the same for next time.", { calls: false });
+  if (c.ask) {
+    it.append(...allow(c.ask, "Tailscale wants your OK once, so that this one address can be reached from the internet."), off);
+    return it;
+  }
+  if (NoCalls[c.ringback]) it.append(h("p.warn", NoCalls[c.ringback]));
+  it.append(...reach(c),
+    c.ready || open.callsteps ? steps(c.callsUrl, c.callsKey) : h("button", { id: "callsteps", onclick: () => { open.callsteps = true; draw(true); } }, "Show the next steps already"),
+    h("p", "Then ask Claude: ", b("Call me and tell me a joke."), " This is a connector of its own, next to the one for your chats."),
+    lastHere(c.called),
+    h("div.row", twice("callskey", "New key", "The old key stops working. In Claude you then have to remove the connector and add it again.", { newCallsKey: true }), off));
+  return it;
+}
+
+function steps(url, key) {
   return h("ol",
     h("li", h("p", "Open ", out("https://claude.ai/customize/connectors", "Claude's connectors"), ", tap ", b("Add"), " and then ", b("Add custom connector"), ".")),
-    h("li", h("p", "Paste this address and tap ", b("Continue"), "."), copy("Address for Claude", c.url)),
-    h("li", h("p", "As ", b("Sign-in method"), " choose ", b("API key"), " and paste this key. ", b("Send as"), " has to say ", b("Authorization: Bearer"), "."), copy("Key for Claude", c.key),
+    h("li", h("p", "Paste this address and tap ", b("Continue"), "."), copy("Address for Claude", url)),
+    h("li", h("p", "As ", b("Sign-in method"), " choose ", b("API key"), " and paste this key. ", b("Send as"), " has to say ", b("Authorization: Bearer"), "."), copy("Key for Claude", key),
       h("details", { open: !!open.other, ontoggle: (e) => { open.other = e.target.open; } }, h("summary", "There's no “API key” to choose?"),
-        h("p", "Choose ", b("No sign-in"), ", open ", b("Request headers"), ", pick ", b("authorization"), " and paste this:"), copy("Header for Claude", "Bearer " + c.key))),
+        h("p", "Choose ", b("No sign-in"), ", open ", b("Request headers"), ", pick ", b("authorization"), " and paste this:"), copy("Header for Claude", "Bearer " + key))),
     h("li", h("p", "Tap ", b("Add"), ". It then works wherever you use Claude, in Duet too.")));
 }
 
@@ -160,7 +194,7 @@ function account(s) {
 function draw(force) {
   if (!state) return;
   const slow = Date.now() - since > 15000;
-  const now = JSON.stringify([state, slow, state.claude.used && ago(state.claude.used)]);
+  const now = JSON.stringify([state, slow, state.claude.used && ago(state.claude.used), state.claude.called && ago(state.claude.called)]);
   if (now === drawn && !force) return;
   drawn = now;
   const focus = document.activeElement?.id;

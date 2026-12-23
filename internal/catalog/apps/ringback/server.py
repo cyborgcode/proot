@@ -1,0 +1,399 @@
+"""The store app Ringback: phone calls for Claude.
+
+The calls themselves are the work of Ringback's engine, voice_agent.py. This
+adds what it needs on a phone that is a server:
+
+- Speech in both directions from models that stay in memory during a call.
+  Ringback starts a program for every sentence, which takes seconds there.
+- Its tools over HTTP, for the app Online to pass on to Claude.
+- A page to sign in to Linphone and to try it.
+
+All of it is on the socket $APP_SOCK, which only the owner's programs can open.
+"""
+import asyncio
+import ctypes
+import functools
+import json
+import os
+import re
+import shutil
+import sys
+import threading
+import time
+import wave
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+HERE = Path(os.environ["APP_DIR"])
+ACCOUNT = HERE / "account.json"
+TMP = HERE / "tmp"  # what's said in a call passes through here
+shutil.rmtree(TMP, ignore_errors=True)
+TMP.mkdir(mode=0o700)
+os.environ["TMPDIR"] = str(TMP)
+os.environ.setdefault("VOICE_CA", "/etc/ssl/certs/ca-certificates.crt")
+sys.path[:0] = [str(HERE / "lib"), str(HERE / "ringback")]
+
+import numpy  # noqa: E402
+import sherpa_onnx  # noqa: E402
+import uvicorn  # noqa: E402
+import voice_agent  # noqa: E402
+from mcp.server.fastmcp import FastMCP  # noqa: E402
+from mcp.server.transport_security import TransportSecuritySettings  # noqa: E402
+from starlette.responses import FileResponse, JSONResponse  # noqa: E402
+
+PER_HOUR = 10    # calls, in case Claude or whoever has the key goes wild
+FORGOTTEN = 120  # seconds without a word from Claude until we hang up
+KEEP = 300       # seconds that the models stay in memory after a call
+
+
+def log(text):
+    print(time.strftime("%b %e %H:%M"), "", text, flush=True)
+
+
+class Speech:
+    """Speaks and understands, with models that are loaded when needed."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.models = None
+        self.early = {}  # what is being prepared: text -> a future file
+        self.pool = ThreadPoolExecutor(1)
+
+    def load(self):
+        with self.lock:
+            if self.models is None:
+                voice, ears = HERE / "models/voice", HERE / "models/ears"
+                self.models = (
+                    sherpa_onnx.OfflineTts(sherpa_onnx.OfflineTtsConfig(model=sherpa_onnx.OfflineTtsModelConfig(
+                        vits=sherpa_onnx.OfflineTtsVitsModelConfig(
+                            model=str(voice / "en_US-lessac-medium.onnx"), tokens=str(voice / "tokens.txt"),
+                            data_dir=str(voice / "espeak-ng-data")),
+                        num_threads=2))),
+                    sherpa_onnx.OfflineRecognizer.from_moonshine(
+                        preprocessor=str(ears / "preprocess.onnx"), encoder=str(ears / "encode.int8.onnx"),
+                        uncached_decoder=str(ears / "uncached_decode.int8.onnx"),
+                        cached_decoder=str(ears / "cached_decode.int8.onnx"),
+                        tokens=str(ears / "tokens.txt"), num_threads=2))
+            return self.models
+
+    def unload(self):
+        with self.lock:
+            if self.models:
+                self.models = None
+                ctypes.CDLL(None).malloc_trim(0)  # or the memory stays with us, all 400 MB
+
+    def prepare(self, text):
+        self.early[text] = self.pool.submit(self.record, text)
+
+    def record(self, text):
+        sound = self.load()[0].generate(text)
+        samples = numpy.asarray(sound.samples, dtype=numpy.float32)
+        if not len(samples):  # nothing that can be said, like "..."
+            samples = numpy.zeros(sound.sample_rate or 22050, dtype=numpy.float32)
+        path = voice_agent.tempfile.mktemp(suffix=".wav")
+        with wave.open(path, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(sound.sample_rate or 22050)
+            w.writeframes((samples.clip(-1, 1) * 32767).astype("<i2").tobytes())
+        return path
+
+    def say(self, text):
+        early = self.early.pop(text, None)
+        return early.result() if early else self.record(text)
+
+    def hear(self, path):
+        """What was said in a recording. The model that understands speech gets
+        confused by silence, so another one finds the parts with speech first."""
+        with wave.open(path, "rb") as w:
+            rate, sound = w.getframerate(), w.readframes(w.getnframes())
+        sound = numpy.frombuffer(sound, dtype="<i2").astype(numpy.float32) / 32768
+        ears = self.load()[1]
+        finder = sherpa_onnx.VoiceActivityDetector(sherpa_onnx.VadModelConfig(
+            silero_vad=sherpa_onnx.SileroVadModelConfig(
+                model=str(HERE / "models/vad.onnx"), threshold=0.4, min_silence_duration=0.5,
+                min_speech_duration=0.15, max_speech_duration=6),
+            sample_rate=rate), buffer_size_in_seconds=60)
+        for i in range(0, len(sound), 512):
+            finder.accept_waveform(sound[i:i + 512])
+        finder.flush()
+        words = []
+        while not finder.empty():
+            start, end = finder.front.start, finder.front.start + len(finder.front.samples)
+            finder.pop()
+            stream = ears.create_stream()
+            stream.accept_waveform(rate, sound[max(0, start - rate // 5):end + rate // 5])
+            ears.decode_stream(stream)
+            words.append(stream.result.text)
+        return voice_agent._clean_text(" ".join(words))
+
+
+speech = Speech()
+voice_agent._tts_to_wav = speech.say
+voice_agent._transcribe = voice_agent._transcribe_stream = speech.hear
+voice_agent._wsrv_warm = lambda: None
+
+
+class Call(voice_agent._Call):
+    """Remembers why a call ended, for those who wonder."""
+
+    def onCallState(self, prm):
+        info = self.getInfo()
+        self.session.code = info.lastStatusCode
+        super().onCallState(prm)
+
+
+voice_agent._Call = Call
+
+
+def reason(code):
+    if code in (401, 403, 407):
+        return "Linphone didn't accept the username and password."
+    if code == 404:
+        return "Linphone doesn't know this username."
+    if code in (408, 480):
+        return "The phone couldn't be reached. Is it online, and signed in to the Linphone app?"
+    if code in (486, 600, 603):
+        return "The call was declined."
+    if code >= 500:
+        return f"Linphone's server couldn't be reached. Is this server online? (error {code})"
+    return "Nobody picked up." if code < 300 else f"The call didn't go through (error {code})."
+
+
+class Phone:
+    """The one line there is. Everything about it happens on one thread, since
+    the engine can't be used from several at once."""
+
+    def __init__(self):
+        self.thread = ThreadPoolExecutor(1)
+        self.line = None
+        self.busy = 0
+        self.touched = 0.0
+        self.calls = []
+        self.now = ""     # what the page shows while it tries a call
+        self.result = None
+        self.user = ""
+        if ACCOUNT.exists():
+            account = json.loads(ACCOUNT.read_text())
+            self.user = account["user"]
+            voice_agent.SIP_USER, voice_agent.SIP_PASS = account["user"], account["password"]
+            voice_agent.SIP_ID = voice_agent.SIP_CALLEE = f"sip:{account['user']}@sip.linphone.org"
+            voice_agent.SIP_DISPLAY_NAME = voice_agent.SIP_DISPLAY_NAME or "Claude"
+
+    async def do(self, fn, *args):
+        self.busy += 1
+        try:
+            return await asyncio.get_running_loop().run_in_executor(self.thread, fn, *args)
+        finally:
+            self.busy -= 1
+            self.touched = time.time()
+
+    def talking(self):
+        return bool(self.line and self.line.connected)
+
+    # These run on the thread.
+
+    def ring(self, words):
+        """Calls, and returns what went wrong, if anything."""
+        if not self.user:
+            return "Nobody is signed in to Linphone on the server yet. Its owner can do that in phoned, in the app Ringback."
+        if self.talking():
+            return "There already is a call. Go on with converse, or end it with call_end."
+        self.calls = [t for t in self.calls if t > time.time() - 3600]
+        if len(self.calls) >= PER_HOUR:
+            return f"That was too many calls: more than {PER_HOUR} an hour aren't possible."
+        self.calls.append(time.time())
+        speech.prepare(words)  # while it rings
+        if self.line is None:
+            line = voice_agent.CallSession()
+            line.start_lib()
+            self.line = line
+        self.line.log, self.line.code = [], 0
+        log("Calling")
+        if self.line.place_call(answer_timeout=40):
+            log("Answered")
+            return ""
+        code = self.line.code
+        self.line.hangup()  # or it would go on ringing
+        os.remove(speech.say(words))
+        log(reason(code))
+        return reason(code)
+
+    def turn(self, words):
+        return self.line.speak_interruptible(words)
+
+    def end(self, words=""):
+        if self.talking():
+            if words:
+                self.line.speak(words)
+                time.sleep(1)  # or the last word gets lost
+            self.line.hangup()
+            log("Hung up")
+
+    def tidy(self):
+        if self.talking() and time.time() - self.touched > FORGOTTEN:
+            self.end("I have to go. Goodbye.")
+        if not self.talking() and time.time() - self.touched > KEEP:
+            speech.unload()
+
+    def try_out(self):
+        self.now = "Ringing"
+        problem = self.ring("Hi, this is your server. Say something, and I will repeat it.")
+        if problem:
+            return {"ok": False, "text": problem}
+        self.now = "Talking"
+        heard = self.turn("Hi, this is your server. Say something, and I will repeat it.")["user"]
+        self.end(f"You said: {heard} Everything works. Goodbye." if heard else "I didn't hear anything. Goodbye.")
+        if heard:
+            return {"ok": True, "text": f"It works. It heard: “{heard}”"}
+        return {"ok": False, "text": "You picked up, but it didn't hear anything. "
+                "May Linphone use the microphone? If you did hear the voice, try it again and speak right after it."}
+
+
+phone = Phone()
+
+mcp = FastMCP("ringback", stateless_http=True, log_level="WARNING", instructions=(
+    "Calls the owner of this server on the phone. Use it only if they asked to be called, or for something urgent that "
+    "they want to know about right away. First call_start, then converse for each turn, and call_end when you're done. "
+    "Everything you say is read aloud, so keep it to one or two short sentences of plain English, without lists, links, "
+    "code or long numbers. The line stays silent while you think, so look things up before you call."),
+    # The checks are for servers that a browser could reach.
+    transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False))
+
+
+def told(turn):
+    """What happened in a turn, in words for Claude."""
+    said = turn["user"]
+    if turn["interrupted"]:
+        text = f"They interrupted you after “{turn['spoken']}” with: “{said or '(unclear)'}”. Their first words may be missing."
+        if turn["unsaid"]:
+            text += f" They didn't hear: “{turn['unsaid']}”."
+    else:
+        text = f"They said: “{said}”" if said else "They said nothing."
+    if turn.get("ended"):
+        text += " Then they hung up. The call is over."
+    return text
+
+
+NO_CALL = "There is no call. They hung up, or it hasn't started: call_start starts one."
+
+
+@mcp.tool()
+async def call_start(opening_line: str) -> str:
+    """Ring the owner's phone, say opening_line when they pick up, and return their answer.
+
+    It rings for up to 40 seconds. Say who you are and why you're calling, in one or two short sentences.
+    If they don't pick up, don't call again right away. Write to them instead.
+    """
+    def run():
+        problem = phone.ring(opening_line)
+        return f"No call. {problem}" if problem else told(phone.turn(opening_line))
+    return await phone.do(run)
+
+
+@mcp.tool()
+async def converse(text: str) -> str:
+    """Say something in the call and return the answer. One or two short sentences.
+
+    They can interrupt you. Then this tells you what they didn't hear.
+    """
+    return await phone.do(lambda: told(phone.turn(text)) if phone.talking() else NO_CALL)
+
+
+@mcp.tool()
+async def call_end(closing_line: str = "") -> str:
+    """Hang up, after saying closing_line if there is one. Always end a call with this."""
+    def run():
+        if not phone.talking():
+            return NO_CALL
+        phone.end(closing_line)
+        return "The call is over."
+    return await phone.do(run)
+
+
+@mcp.tool()
+async def get_conversation() -> str:
+    """What was said in the current or the last call, on both sides."""
+    lines = []
+    for e in phone.line.log if phone.line else []:
+        cut = f" (they didn't hear: {e['unsaid']})" if e.get("unsaid") else ""
+        lines.append(("You: " if e["who"] == "claude" else "They: ") + e["text"] + cut)
+    return "\n".join(lines) or "There was no call yet."
+
+
+def state():
+    return JSONResponse({"user": phone.user, "now": phone.now, "result": phone.result,
+                         "talking": phone.talking() or phone.busy > 0}, headers={"Cache-Control": "no-store"})
+
+
+@mcp.custom_route("/", methods=["GET"])
+async def page(request):
+    return FileResponse(HERE / "page.html", headers={
+        "Cache-Control": "no-cache", "Referrer-Policy": "no-referrer",
+        "Content-Security-Policy": "default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"})
+
+
+@mcp.custom_route("/state", methods=["GET"])
+async def get_state(request):
+    return state()
+
+
+@mcp.custom_route("/account", methods=["POST"])
+async def set_account(request):
+    ask = await request.json()
+    # People may paste the whole address.
+    user = re.sub(r"^sips?:|@sip\.linphone\.org$", "", str(ask.get("user", "")).strip())
+    password = str(ask.get("password", ""))
+    if phone.busy or phone.talking():
+        return JSONResponse({"error": "There's a call right now. Try again after it."}, 409)
+    if user and (not re.fullmatch(r"[\w.+-]{1,64}", user, re.ASCII) or not password):
+        return JSONResponse({"error": "That isn't a Linphone username, the part before @sip.linphone.org."
+                             if password else "The password is missing."}, 400)
+    if user:
+        fresh = ACCOUNT.with_suffix(".new")
+        with open(os.open(fresh, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+            json.dump({"user": user, "password": password}, f)
+        fresh.replace(ACCOUNT)
+    else:
+        ACCOUNT.unlink(missing_ok=True)
+    # The engine takes its account at the start.
+    asyncio.get_running_loop().call_later(0.3, functools.partial(os.execv, sys.executable, [sys.executable, *sys.argv]))
+    return JSONResponse({"user": user})
+
+
+@mcp.custom_route("/try", methods=["POST"])
+async def try_call(request):
+    async def run():
+        try:
+            phone.result = await phone.do(phone.try_out)
+        except Exception as e:
+            log(f"The test failed: {e}")
+            phone.result = {"ok": False, "text": f"Something went wrong: {e}"}
+        phone.now = ""
+    if not phone.now:
+        phone.now, phone.result = "Starting", None
+        phone.trying = asyncio.create_task(run())
+    return state()
+
+
+async def main():
+    app = mcp.streamable_http_app()
+    server = uvicorn.Server(uvicorn.Config(app, uds=os.environ["APP_SOCK"], log_level="warning", access_log=False,
+                                           timeout_graceful_shutdown=2))
+    log(f"Ready to call {phone.user}." if phone.user else "Open this app's page to sign in to Linphone.")
+
+    async def tidy():
+        while True:
+            await asyncio.sleep(10)
+            if not phone.busy:
+                # Not through do, which would count as a sign of life.
+                await asyncio.get_running_loop().run_in_executor(phone.thread, phone.tidy)
+    tidying = asyncio.create_task(tidy())
+    await server.serve()
+    tidying.cancel()
+    if phone.talking():
+        phone.line.hangup()
+    os._exit(0)  # the engine's own way out can hang
+
+
+asyncio.run(main())

@@ -1,5 +1,6 @@
 // Package catalog is the app store: one folder per app, holding app.json
-// (what it is and how to run it) and install.sh (how to get it). Those under
+// (what it is and how to run it), install.sh (how to get it) and whatever files
+// of its own the app needs. Those under
 // apps/ come with phoned. People can put more in ~/.phoned/store, which is
 // also how to try an app before sharing it; see docs/store-apps.md.
 //
@@ -64,6 +65,32 @@ type Entry struct {
 	Problem string `json:"problem,omitempty"`
 
 	Script string `json:"-"`
+
+	files fs.FS // the app's folder
+}
+
+// CopyFiles puts what else is in the app's folder into dir, where install.sh
+// and the app itself find it.
+func (e Entry) CopyFiles(dir string) error {
+	list, err := fs.ReadDir(e.files, ".")
+	if err != nil {
+		return err
+	}
+	for _, f := range list {
+		if name := f.Name(); f.Type().IsRegular() && name != "app.json" && name != "install.sh" && !strings.HasPrefix(name, ".") {
+			b, err := fs.ReadFile(e.files, name)
+			if err != nil {
+				return err
+			}
+			// A new file, since the app may be running the old one.
+			to := filepath.Join(dir, name)
+			os.Remove(to)
+			if err := os.WriteFile(to, b, 0o700); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // App is the definition a fresh install starts from.
@@ -177,6 +204,9 @@ func read(dir fs.FS, id string) (Entry, error) {
 		return Entry{ID: id}, explain(err, about)
 	}
 	e.ID = id
+	if e.files, err = fs.Sub(dir, id); err != nil {
+		return e, err
+	}
 	script, err := fs.ReadFile(dir, id+"/install.sh")
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return e, err

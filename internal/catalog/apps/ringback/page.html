@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Ringback</title>
+<style>
+/* The colours of phoned (web/style.css). */
+:root {
+  --bg: #0b0e16; --panel: #131824; --panel2: #1b2130; --line: #273044;
+  --fg: #e9ecf4; --dim: #9aa4ba; --accent: #7aa5ff; --solid: #2f6bea; --ok: #57cf95; --bad: #ff7a7a;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; margin: 0; -webkit-tap-highlight-color: transparent; }
+[hidden] { display: none !important; }
+body { background: var(--bg); color: var(--fg); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-text-size-adjust: 100%; padding: 16px 14px calc(28px + env(safe-area-inset-bottom, 0px)); }
+main { max-width: 600px; margin: auto; display: grid; gap: 14px; }
+section { background: var(--panel); border-radius: 20px; padding: 18px; display: grid; gap: 14px; justify-items: start; }
+h1 { font-size: 19px; letter-spacing: -.01em; }
+p, li { color: #c5cde0; text-wrap: pretty; overflow-wrap: anywhere; }
+b { color: var(--fg); font-weight: 600; }
+small { font-size: 13px; color: var(--dim); }
+a { color: var(--accent); }
+ol { padding: 0; list-style: none; counter-reset: n; display: grid; gap: 16px; width: 100%; }
+li { counter-increment: n; display: grid; gap: 9px; padding-left: 36px; position: relative; }
+li::before { content: counter(n); position: absolute; left: 0; top: -1px; width: 24px; height: 24px; border-radius: 50%; background: var(--panel2); color: var(--fg); font-size: 13px; font-weight: 600; display: grid; place-items: center; }
+form { display: grid; gap: 12px; width: 100%; justify-items: start; }
+label { display: grid; gap: 5px; width: 100%; font-weight: 550; }
+input { width: 100%; font: 16px/1.4 inherit; font-family: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 11px; padding: 10px 12px; }
+button { font: inherit; font-weight: 550; color: var(--fg); background: var(--panel2); border: 0; border-radius: 11px; padding: 9px 15px; min-height: 42px; cursor: pointer; touch-action: manipulation; }
+button:active { filter: brightness(1.25); }
+button:disabled { opacity: .6; cursor: default; }
+.primary { background: var(--solid); color: #fff; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.wait { display: flex; gap: 11px; align-items: center; color: var(--fg); }
+.wait::before { content: ""; flex: none; width: 18px; height: 18px; border-radius: 50%; border: 3px solid #ffffff2b; border-top-color: var(--accent); animation: spin .8s linear infinite; }
+@keyframes spin { to { rotate: 1turn; } }
+.good, .warn { border-radius: 13px; padding: 11px 13px; background: #3a2f17; color: #ffe2ac; }
+.good { background: #14352a; color: #b6f2d3; }
+#oops { position: fixed; left: 14px; right: 14px; bottom: calc(14px + env(safe-area-inset-bottom, 0px)); max-width: 480px; margin: auto; background: #ffd9d9; color: #5c1019; border-radius: 16px; padding: 11px 17px; font-weight: 550; }
+@media (prefers-reduced-motion: reduce) { .wait::before { animation-duration: 3s; } }
+</style>
+<main hidden>
+  <section id="signin">
+    <h1>The phone that should ring</h1>
+    <ol>
+      <li><p>Install the app <b>Linphone</b> on it. Make a free account there, or on <a href="https://subscribe.linphone.org" target="_blank" rel="noopener noreferrer">Linphone's website</a>, and sign in to the app.</p></li>
+      <li><p>Allow it to use the microphone and to send notifications.</p></li>
+      <li>
+        <p>Enter the same account here, so that this server can call you with it.</p>
+        <form id="account">
+          <label>Linphone username <input name="user" required autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"></label>
+          <label>Password <input name="password" type="password" required autocomplete="off"></label>
+          <button class="primary">Save</button>
+        </form>
+        <small>Take a password that you use nowhere else. It's stored on this server, because calling needs it.</small>
+      </li>
+    </ol>
+  </section>
+  <section id="ready">
+    <h1>Try it</h1>
+    <p>Calls go to <b id="who"></b>.</p>
+    <p class="wait" id="now" role="status"></p>
+    <p id="result" role="status"></p>
+    <button class="primary" id="try">Call me now</button>
+    <small>Pick up and say something. It repeats what it understood.</small>
+  </section>
+  <section id="claude">
+    <h1>Let Claude call you</h1>
+    <p>Open the app <b>Online</b> and tap <b>Let Claude call me</b>. It shows the address and the key that Claude needs.</p>
+  </section>
+  <section id="other">
+    <h1>Linphone account</h1>
+    <button id="change">Use another account</button>
+  </section>
+</main>
+<p id="oops" role="alert" hidden></p>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+let changing = false, saving = false, timer;
+
+function oops(text) { $("oops").textContent = text; $("oops").hidden = !text; }
+
+async function ask(path, body) {
+  const r = await fetch(path, body && { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const v = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(v.error || "Ringback isn't answering.");
+  return v;
+}
+
+function draw(s) {
+  const here = s.user && !changing;
+  document.querySelector("main").hidden = false;
+  $("signin").hidden = here;
+  for (const id of ["ready", "claude", "other"]) $(id).hidden = !here;
+  $("who").textContent = "sip:" + s.user + "@sip.linphone.org";
+  $("now").hidden = !s.now && !s.talking;
+  const now = { Starting: "Starting", Ringing: "Ringing. The first time, it can take a moment.", Talking: "You're talking" }[s.now] || "There's a call right now";
+  if ($("now").textContent !== now) $("now").textContent = now;
+  $("try").disabled = $("change").disabled = !!s.now || s.talking;
+  $("result").hidden = !s.result || !!s.now;
+  if (s.result) { $("result").textContent = s.result.text; $("result").className = s.result.ok ? "good" : "warn"; }
+}
+
+async function poll() {
+  clearTimeout(timer);
+  if (document.hidden) return;
+  try { draw(await ask("state")); if (!saving) oops(""); } catch { if (!saving) oops("Ringback isn't answering. Trying again."); }
+  timer = setTimeout(poll, 1500);
+}
+document.addEventListener("visibilitychange", poll);
+
+$("account").onsubmit = async (e) => {
+  e.preventDefault();
+  const f = e.target, button = f.querySelector("button");
+  saving = button.disabled = true;
+  try {
+    await ask("account", { user: f.user.value, password: f.password.value });
+    f.reset();
+    oops("");
+    // It starts again with the new account.
+    await new Promise((done) => setTimeout(done, 1200));
+    changing = false;
+  } catch (err) { oops(err.message); setTimeout(() => { saving = false; }, 5000); button.disabled = false; return; }
+  saving = button.disabled = false;
+  poll();
+};
+$("try").onclick = async () => { try { draw(await ask("try", {})); } catch (e) { oops(e.message); } poll(); };
+$("change").onclick = () => { changing = true; poll(); };
+poll();
+</script>
+</html>

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"phoned/internal/config"
 	"phoned/internal/state"
 )
 
@@ -53,9 +54,11 @@ func TestEntries(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// A download without checksums for both processors isn't pinned.
-		if n := strings.Count(string(own), "fetch "); n > 0 && len(regexp.MustCompile(`\b[0-9a-f]{64}\b`).FindAll(own, -1)) != 2*n {
-			t.Errorf("%s: downloads need one checksum each for arm64 and amd64", e.ID)
+		// A download that depends on the processor needs a checksum for both.
+		count := func(what string) int { return len(regexp.MustCompile(what).FindAll(own, -1)) }
+		sums, both := count(`\b[0-9a-f]{64}\b`), count(`by_arch [0-9a-f]{64}\b`)
+		if n := count(`(?m)^\s*(.*\|\| )?(fetch "(http|\$models)|model [a-z])`); sums != n+both || strings.Contains(string(own), "$ARCH") && both == 0 {
+			t.Errorf("%s: %d downloads with %d checksums, of which %d are for both processors", e.ID, n, sums, both)
 		}
 	}
 }
@@ -254,5 +257,42 @@ func TestBeeperStart(t *testing.T) {
 	}
 	if err := second.Wait(); err == nil || err.Error() != "signal: terminated" {
 		t.Errorf("the second server: %v", err)
+	}
+}
+
+// An app can bring files of its own. An update replaces them, and leaves alone
+// what the app made.
+func TestCopyFiles(t *testing.T) {
+	t.Setenv("PHONED_DIR", t.TempDir())
+	from, to := filepath.Join(config.StoreDir(), "mine"), t.TempDir()
+	write := func(path, text string) {
+		os.MkdirAll(filepath.Dir(path), 0o700)
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, text := range map[string]string{"app.json": `{"cmd": "true"}`, "install.sh": "", "server.py": "new", ".hidden": "", "folder/x": ""} {
+		write(filepath.Join(from, name), text)
+	}
+	write(filepath.Join(to, "server.py"), "old")
+	write(filepath.Join(to, "account.json"), "keep")
+	e, _ := Get("mine")
+	if err := e.CopyFiles(to); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	list, _ := os.ReadDir(to)
+	for _, f := range list {
+		b, _ := os.ReadFile(filepath.Join(to, f.Name()))
+		got = append(got, f.Name()+"="+string(b))
+	}
+	if s := strings.Join(got, " "); s != "account.json=keep server.py=new" {
+		t.Errorf("copied: %s", s)
+	}
+	if e, ok := Get("ringback"); !ok || e.CopyFiles(to) != nil {
+		t.Error("a built-in app's files")
+	}
+	if _, err := os.Stat(filepath.Join(to, "compile.sh")); err != nil {
+		t.Error(err)
 	}
 }
