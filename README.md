@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="web/icon-192.png" width="84" alt="">
+<img src="docs/logo.svg" width="84" alt="">
 
 # phoned
 
