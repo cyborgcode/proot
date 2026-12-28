@@ -38,11 +38,7 @@ button:disabled { opacity: .6; cursor: default; }
 .good { background: #14352a; color: #b6f2d3; }
 #oops { position: fixed; left: 14px; right: 14px; bottom: calc(14px + env(safe-area-inset-bottom, 0px)); max-width: 480px; margin: auto; background: #ffd9d9; color: #5c1019; border-radius: 16px; padding: 11px 17px; font-weight: 550; }
 @media (prefers-reduced-motion: reduce) { .wait::before { animation-duration: 3s; } }
-#voices { display: grid; gap: 4px; width: 100%; }
-#voices label, .pick { display: flex; align-items: center; gap: 11px; padding: 5px 0; cursor: pointer; }
-#voices input, .pick input { width: 20px; height: 20px; flex: none; accent-color: var(--solid); }
-#voices span, .pick span { flex: 1; }
-label span small { font-weight: 400; margin-left: 7px; }
+textarea { width: 100%; min-height: 96px; resize: vertical; font: 16px/1.4 inherit; font-family: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 11px; padding: 10px 12px; }
 </style>
 <main hidden>
   <section id="signin">
@@ -70,12 +66,18 @@ label span small { font-weight: 400; margin-left: 7px; }
     <button class="primary" id="try">Call me now</button>
     <small>Pick up and say something. It repeats what it understood.</small>
   </section>
+  <section id="known">
+    <h1>Names and words</h1>
+    <p>Names of people, places and projects are hard to understand. Write down yours, your own first, one per line. Claude gets the list in every call.</p>
+    <form id="names">
+      <textarea name="names" rows="4" maxlength="2000" aria-label="Names and words, one per line" autocomplete="off" autocorrect="off" spellcheck="false"></textarea>
+      <button>Save</button>
+    </form>
+  </section>
   <section id="voice">
     <h1>Voice</h1>
-    <p>Listen to them here, without a call. If one sounds good here and bad in a call, it's the connection.</p>
-    <div id="voices" role="radiogroup" aria-label="Voice"></div>
-    <label class="pick"><input type="checkbox" id="robot"><span>Robot effect<small>for any voice</small></span></label>
-    <small>Voice 11 is a volunteer from the north of England, from <a href="https://openslr.org/83" target="_blank" rel="noopener noreferrer">recordings that anyone may use</a> (CC BY-SA 4.0).</small>
+    <p>Hear it here, without a call. If it sounds good here and bad in a call, it's the connection.</p>
+    <button id="play">Play</button>
   </section>
   <section id="claude">
     <h1>Let Claude call you</h1>
@@ -90,7 +92,8 @@ label span small { font-weight: 400; margin-left: 7px; }
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
-let changing = false, saving = false, choosing = false, timer;
+let typed = null; // names that aren't saved yet
+let changing = false, saving = false, timer;
 
 function oops(text) { $("oops").textContent = text; $("oops").hidden = !text; }
 
@@ -105,14 +108,13 @@ function draw(s) {
   const here = s.user && !changing;
   document.querySelector("main").hidden = false;
   $("signin").hidden = here;
-  for (const id of ["ready", "voice", "claude", "other"]) $(id).hidden = !here;
+  for (const id of ["ready", "known", "voice", "claude", "other"]) $(id).hidden = !here;
   $("who").textContent = "sip:" + s.user + "@sip.linphone.org";
   $("now").hidden = !s.now && !s.talking;
   const now = { Starting: "Starting", Ringing: "Ringing. The first time, it can take a moment.", Talking: "You're talking" }[s.now] || "There's a call right now";
   if ($("now").textContent !== now) $("now").textContent = now;
   $("try").disabled = $("change").disabled = !!s.now || s.talking;
-  if (!choosing) for (const r of $("voices").querySelectorAll("input")) r.checked = +r.value === s.voice;
-  if (!choosing) $("robot").checked = s.robot;
+  if (typed === null) $("names").names.value = s.names.join("\n");
   $("result").hidden = !s.result || !!s.now;
   const { hear, think, speak } = s.pace, sec = (n) => n.toFixed(1) + " s";
   $("pace").hidden = !hear || s.talking;
@@ -146,37 +148,31 @@ $("account").onsubmit = async (e) => {
   saving = button.disabled = false;
   poll();
 };
-/* The voices. The first one takes a few seconds, because the model has to be loaded. */
+$("names").names.oninput = (e) => { typed = e.target.value; $("names").querySelector("button").textContent = "Save"; };
+$("names").onsubmit = async (e) => {
+  e.preventDefault();
+  try {
+    const s = await ask("names", { names: $("names").names.value });
+    typed = null;
+    draw(s);
+    $("names").querySelector("button").textContent = "Saved";
+  } catch (err) { complain(err.message); }
+};
+function complain(text) { saving = true; oops(text); setTimeout(() => { saving = false; }, 4000); }
+/* The voice. The first time takes a few seconds, because the model has to be loaded. */
 const player = new Audio();
-let playing = null; // the button of the voice that plays
-function stop() { player.pause(); if (playing) { playing.textContent = "Play"; playing = null; } }
-player.onplaying = () => { if (playing) playing.textContent = "Stop"; };
+let playing = false;
+function stop() { player.pause(); playing = false; $("play").textContent = "Play"; }
+player.onplaying = () => { if (playing) $("play").textContent = "Stop"; };
 player.onended = stop;
-player.onerror = () => { if (!playing) return; stop(); saving = true; oops("That voice can't be played right now. Is there a call?"); setTimeout(() => { saving = false; }, 4000); };
-async function choose(what) { choosing = true; try { await ask("voice", what); } catch (e) { oops(e.message); } choosing = false; }
-$("robot").onchange = () => { stop(); choose({ robot: $("robot").checked }); };
-for (let n = 0; n < 11; n++) {
-  const row = document.createElement("label"), pick = document.createElement("input"), name = document.createElement("span"), kind = document.createElement("small"), play = document.createElement("button");
-  Object.assign(pick, { type: "radio", name: "voice", value: n });
-  pick.onchange = () => choose({ voice: n });
-  name.append(`Voice ${n + 1}`, kind);
-  kind.textContent = n < 5 ? "higher" : n < 10 ? "deeper" : "British";
-  play.type = "button";
-  play.textContent = "Play";
-  play.setAttribute("aria-label", `Play voice ${n + 1}`);
-  play.onclick = (e) => {
-    e.preventDefault(); // it's inside the label, and listening isn't choosing
-    const again = playing === play;
-    stop();
-    if (again) return;
-    playing = play;
-    play.textContent = "Loading";
-    player.src = `sample?voice=${n}&robot=${+$("robot").checked}`; // the second part only keeps browsers from mixing them up
-    player.play().catch(() => {});
-  };
-  row.append(pick, name, play);
-  $("voices").append(row);
-}
+player.onerror = () => { if (playing) { stop(); complain("The voice can't be played right now. Is there a call?"); } };
+$("play").onclick = () => {
+  if (playing) return stop();
+  playing = true;
+  $("play").textContent = "Loading";
+  player.src = "sample";
+  player.play().catch(() => {});
+};
 $("try").onclick = async () => { try { draw(await ask("try", {})); } catch (e) { oops(e.message); } poll(); };
 $("change").onclick = () => { changing = true; poll(); };
 poll();

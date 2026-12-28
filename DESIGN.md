@@ -193,12 +193,15 @@ phone is slower than the computers it was made for:
 - **Sound.** By itself PJSIP would talk over Speex, which is outdated, leave out quiet parts and cut everything above
   8 kHz. The app puts Opus first and works at 48 kHz, because the crispness of a voice is up there. How many steps the
   voice model takes for a sentence depends on how fast the server turned out to be.
-- **Voices.** Ten come from one model, the British one from a second. Only the chosen one is in memory. Every voice comes
-  from recordings or a model whose licence allows it; imitations of actors or film characters stay out. The robot effect
-  is a filter over the finished sentence, so it works with every voice and takes hardly any time.
-- **Pauses.** Claude's answer is turned into sound sentence by sentence, and the first one plays while the others are being
-  made. Their words are being worked out while the app still waits whether they go on. So the answer begins about 2 seconds
-  after they stop, plus the time Claude thinks, instead of 4.
+- **Voice.** There is one, the first of Supertonic 3. With fewer than six steps it hisses: at four, the sounds above 4 kHz
+  are 11 dB louder. So a slow server never goes below six. Abbreviations, units and addresses are written out before they
+  are spoken; "22°C" was "22 doksi" without that.
+- **Pauses.** Claude's answer is turned into sound sentence by sentence, a long first one in two parts, and the first plays
+  while the others are being made. Their words are being worked out while the app still waits whether they go on. How long
+  it waits depends on the last word and on the melody, which a small model judges (Smart Turn): 0.6 seconds if both
+  say that they are done, up to 2.6 after an "and". It works without that model too, only slower.
+- **Names.** No model knows the names around its owner. Those on the app's list get a bonus when words are weighed
+  against each other, which works for words like "Termux" and not for rare surnames. That's why Claude gets the list as well.
 - **Weak Wi-Fi.** The sound is marked as a call, takes 32 kbit/s, and carries spare data for small gaps. The models run at
   a lower priority than the sending.
 - **PJSIP** makes the calls, and has to be compiled. Leaving out sound cards, video and rare codecs makes that a matter

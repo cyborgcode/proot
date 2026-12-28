@@ -199,12 +199,14 @@ Then tell Claude: "Call me and tell me a joke."
 - It's more like a walkie-talkie than a person: there's a pause before each answer.
 - After a call, Ringback's page shows where its pauses came from, and how much sound got lost on the way. If the voice
   stutters, look at the Wi-Fi of both phones, and at the [wake lock](#keep-it-running-on-android) on the server.
+- Write your name and other special words into **Names and words** on Ringback's page. It listens for them, and Claude
+  gets the list too, since it still gets some of them wrong.
 - If it mishears you, hold the phone to your ear or use a headset. On loudspeaker it may hear Claude's own voice too.
 - Focus and silent mode can keep the phone from ringing. For what really matters, have Claude write to you as well.
-- There are eleven voices, one of them British, and a robot effect. Listen to them on Ringback's page and pick one.
 
 The calls are made by [Ringback](https://github.com/mohitbadwal/ringback) and [PJSIP](https://www.pjsip.org), and
 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) speaks and listens.
+[Smart Turn](https://github.com/pipecat-ai/smart-turn) notices when you're done.
 
 ## Good to know
 

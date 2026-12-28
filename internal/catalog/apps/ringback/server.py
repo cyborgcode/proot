@@ -26,8 +26,7 @@ from pathlib import Path
 
 HERE = Path(os.environ["APP_DIR"])
 ACCOUNT = HERE / "account.json"
-VOICE = HERE / "voice"  # the number of the voice that was chosen
-ROBOT = HERE / "robot"  # exists if it should sound like one
+NAMES = HERE / "names"  # words that the models can't know, one per line
 BIG_EARS = HERE / "models/parakeet"  # understands more, but not everyone has the memory for it
 TMP = HERE / "tmp"  # what's said in a call passes through here
 shutil.rmtree(TMP, ignore_errors=True)
@@ -48,12 +47,27 @@ PER_HOUR = 10    # calls, in case Claude or whoever has the key goes wild
 FORGOTTEN = 120  # seconds without a word from Claude until we hang up
 KEEP = 300       # seconds that the models stay in memory after a call
 RATE = 48000     # of the sound in calls
-VOICES = 11
+OPENING = set("if when while because after before unless although since so hey hi hello".split())
+SHORTEST = 0.2   # seconds of silence that count as a pause at all
 PATIENCE = 6     # seconds that they may take until they begin to answer
 LONGEST = 45     # seconds that they may speak before Claude gets to hear it
 UNFINISHED = set("a an the and but or so because if then to of for from with in on at by my your his her their our its "
                  "this that is are was i i'm um uh erm hmm like maybe about when which who whether".split())
-BRITISH = 10      # the last one is a model of its own
+MONTHS = "January February March April May June July August September October November December".split()
+# What the voice would stumble over, and how to say it.
+ALOUD = [(re.compile(a), b) for a, b in (
+    (r"\[([^\]]+)\]\([^)\s]+\)", r"\1"), (r"https?://(?:www\.)?|[*`_]{2,}|[*`]|^#+ ", ""),
+    (r"\bDr\. (?=[A-Z])", "Doctor "), (r"\bMr\. ", "Mister "), (r"\bMrs\. ", "Missis "), (r"\bMs\. ", "Miz "),
+    (r"\be\.g\.,?", "for example"), (r"\bi\.e\.,?", "that is"), (r"\betc\.", "and so on."), (r"\bvs\.?(?= )", "versus"),
+    (r"\b(%s)[a-z]?\.? (?=\d)" % "|".join(m[:3] for m in MONTHS),
+     lambda m: next(name for name in MONTHS if name.startswith(m[1])) + " "),
+    (r"\s?°C\b", " degrees Celsius"), (r"\s?°F\b", " degrees Fahrenheit"), (r"\s?°", " degrees"),
+    (r"€\s?(\d[\d.,]*\d|\d)|(\d)\s?€", lambda m: (m[1] or m[2]) + " euros"), (r"£\s?(\d[\d.,]*\d|\d)", r"\1 pounds"),
+    (r"(?<=\d)\s?ms\b", " milliseconds"), (r"(?<=\d)\s?km/h\b", " kilometers an hour"), (r"(?<=\d)\s?km\b", " kilometers"),
+    (r"(?<=\d)\s?kg\b", " kilos"), (r"(?<=\d)\s?min\b", " minutes"), (r"#(?=\d)", "number "), (r"~\s?(?=\d)", "about "),
+    (r"\b\d+(?:\.\d+){3}\b", lambda m: m[0].replace(".", " dot ")),
+    (r"\.json\b", " dot jason"), (r"(?<=\w)\.(?=[a-z]{2})", " dot "), (r"(?<=[a-z])/(?=\w)", " slash "), (r"\s*[—–]\s+|\s+-\s+", ", "),
+    (r"[\u2190-\u2bff\ufe0f\U0001f000-\U0001faff]", ""), (r"\s+", " "))]
 SAMPLE = "Hi, it's Claude. Your backup is done, and nothing needs your attention. Would you like to hear the details?"
 
 
@@ -105,68 +119,54 @@ SOFTEN = numpy.sinc(SOFTEN / STEP * 0.92) * numpy.hanning(len(SOFTEN))
 SOFTEN = (SOFTEN / SOFTEN.sum()).astype(numpy.float32)
 
 
-def robotic(sound, rate):
-    """A metallic touch, like a voice from a small speaker inside a machine."""
-    # Without the deepest and highest sounds, as from a small speaker.
-    waves = numpy.fft.rfft(sound)
-    pitch = numpy.fft.rfftfreq(len(sound), 1 / rate)
-    waves *= 1 / (1 + (180 / numpy.maximum(pitch, 1)) ** 4) / (1 + (pitch / 7000) ** 6)
-    sound = numpy.fft.irfft(waves, len(sound)).astype(numpy.float32)
-    # Echoes too close together to be heard as such make it sound of metal.
-    out = sound.copy()
-    for ms, part in (7, 0.5), (11, 0.35), (17, 0.2):
-        back = rate * ms // 1000
-        if back < len(sound):
-            out[back:] += part * sound[:-back]
-    # And a slight buzz.
-    hum = numpy.sin(2 * numpy.pi * 55 * numpy.arange(len(out)) / rate)
-    return (out * (0.8 + 0.2 * hum)).astype(numpy.float32)
-
-
 class Speech:
     """Speaks and understands, with models that are loaded when needed."""
 
     def __init__(self):
         self.lock = threading.Lock()
-        self.ears = self.speaker = None
+        self.ears = self.speaker = self.turns = None
         self.early = {}  # what is being prepared: text -> a future file
         # In a call, sending the sound comes first. The models' own threads inherit this.
         self.pool = ThreadPoolExecutor(1, initializer=lambda: os.setpriority(
             os.PRIO_PROCESS, threading.get_native_id(), 10))
-        self.steps = 5  # more sound better and take longer
+        self.aside = ThreadPoolExecutor(1)
+        self.steps = 6  # more sound better and take longer
         try:
-            self.voice = int(VOICE.read_text()) % VOICES
-        except (OSError, ValueError):
-            self.voice = 0
+            self.names = NAMES.read_text().splitlines()
+        except OSError:
+            self.names = []
 
-        self.robot = ROBOT.exists()
+    def learn(self, names):
+        """Takes names and words to listen for."""
+        NAMES.write_text("".join(name + "\n" for name in names))
+        with self.lock:
+            self.names, self.ears = names, None
 
-    def choose(self, voice=None, robot=None):
-        if voice is not None:
-            self.voice = voice
-            VOICE.write_text(str(voice))
-        if robot is not None:
-            self.robot = robot
-            ROBOT.touch() if robot else ROBOT.unlink(missing_ok=True)
-
-    def load(self, voice=None):
-        """The models that speak and listen. Of those that speak, there's only one at a time."""
-        british = (self.voice if voice is None else voice) == BRITISH
+    def load(self, turns=False):
         with self.lock:
             if self.ears is None:
                 self.ears = self.parakeet() if BIG_EARS.exists() else self.moonshine()
-            if self.speaker is None or self.speaker[0] != british:
-                self.speaker = None
-                self.speaker = (british, sherpa_onnx.OfflineTts(sherpa_onnx.OfflineTtsConfig(
-                    model=self.british() if british else self.supertonic())))
-            return self.speaker[1], self.ears
+            if self.speaker is None:
+                self.speaker = self.supertonic()
+            if self.turns is None:
+                self.turns = Turns()
+            return self.turns if turns else (self.speaker, self.ears)
 
-    @staticmethod
-    def parakeet():
+    def parakeet(self):
+        more = {}
+        if self.names:
+            # Hints need word pieces with a score. The model's list begins with the common ones.
+            pieces = TMP / "pieces"
+            with open(BIG_EARS / "tokens.txt") as tokens, open(pieces, "w") as f:
+                for line in tokens:
+                    piece, place = line.rstrip("\n").rsplit(" ", 1)
+                    f.write(f"{piece}\t-{place}\n")
+            more = {"decoding_method": "modified_beam_search", "max_active_paths": 2, "hotwords_score": 1.5,
+                    "modeling_unit": "bpe", "bpe_vocab": str(pieces)}
         return sherpa_onnx.OfflineRecognizer.from_transducer(
             encoder=str(BIG_EARS / "encoder.int8.onnx"), decoder=str(BIG_EARS / "decoder.int8.onnx"),
             joiner=str(BIG_EARS / "joiner.int8.onnx"), tokens=str(BIG_EARS / "tokens.txt"),
-            num_threads=4, model_type="nemo_transducer")
+            num_threads=4, model_type="nemo_transducer", **more)
 
     @staticmethod
     def moonshine():
@@ -180,24 +180,19 @@ class Speech:
     @staticmethod
     def supertonic():
         voice = HERE / "models/voice"
-        return sherpa_onnx.OfflineTtsModelConfig(num_threads=2, supertonic=sherpa_onnx.OfflineTtsSupertonicModelConfig(
+        supertonic = sherpa_onnx.OfflineTtsSupertonicModelConfig(
             duration_predictor=str(voice / "duration_predictor.int8.onnx"),
             text_encoder=str(voice / "text_encoder.int8.onnx"),
             vector_estimator=str(voice / "vector_estimator.int8.onnx"),
             vocoder=str(voice / "vocoder.int8.onnx"), tts_json=str(voice / "tts.json"),
-            unicode_indexer=str(voice / "unicode_indexer.bin"), voice_style=str(voice / "voice.bin")))
-
-    @staticmethod
-    def british():
-        voice = HERE / "models/british"
-        return sherpa_onnx.OfflineTtsModelConfig(num_threads=2, vits=sherpa_onnx.OfflineTtsVitsModelConfig(
-            model=str(voice / "en_GB-northern_english_male-medium.onnx"), tokens=str(voice / "tokens.txt"),
-            data_dir=str(voice / "espeak-ng-data")))
+            unicode_indexer=str(voice / "unicode_indexer.bin"), voice_style=str(voice / "voice.bin"))
+        return sherpa_onnx.OfflineTts(sherpa_onnx.OfflineTtsConfig(
+            model=sherpa_onnx.OfflineTtsModelConfig(num_threads=2, supertonic=supertonic)))
 
     def unload(self):
         with self.lock:
             if self.ears or self.speaker:
-                self.ears = self.speaker = None
+                self.ears = self.speaker = self.turns = None
                 ctypes.CDLL(None).malloc_trim(0)  # or the memory stays with us, all of it
 
     def prepare(self, text):
@@ -215,35 +210,33 @@ class Speech:
             if not sound.cancel():
                 sound.add_done_callback(lambda done: done.exception() or voice_agent._rm(done.result()))
 
-    def record(self, text, voice=None):
+    def record(self, text):
         how = sherpa_onnx.GenerationConfig()
-        voice = self.voice if voice is None else voice
-        how.sid = 0 if voice == BRITISH else voice
+        how.sid = 0
         how.num_steps = self.steps
         how.speed = 1.05
         how.extra["lang"] = "en"
-        speaker = self.load(voice)[0]
+        speaker = self.load()[0]
         started, samples, rate = time.time(), numpy.zeros(0, numpy.float32), 44100
         if re.search(r"\w", text):  # or there is nothing to say, like in "..."
-            sound = speaker.generate(text, how)
+            sound = speaker.generate(aloud(text), how)
             samples, rate = numpy.asarray(sound.samples, dtype=numpy.float32), sound.sample_rate or rate
         took, length = time.time() - started, len(samples) / rate
-        if length > 1.5 and voice != BRITISH:  # which has no steps
-            # As good as this server can do it without a long pause.
-            self.steps = min(8, max(4, int(self.steps * 0.3 / (took / length))))
+        if length > 1.5:
+            # As good as this server can do it without a long pause. With less than 6 it hisses.
+            self.steps = min(8, max(6, int(self.steps * 0.3 / (took / length))))
         if length > 0.1:
             # The model adds silence of its own, up to a second.
             level = numpy.abs(samples)
             loud = numpy.flatnonzero(level > level.max() * 0.02)
             samples = samples[max(0, loud[0] - rate // 25):loud[-1] + rate // 12]
-            if self.robot:
-                samples = robotic(samples, rate)
             # Every sentence equally loud: by its louder parts, without the pauses.
             parts = samples[:len(samples) // 1024 * 1024].reshape(-1, 1024)
             loud = float(numpy.percentile(numpy.sqrt((parts ** 2).mean(axis=1)), 80))
             samples = samples * min(0.16 / max(loud, 1e-4), 0.92 / max(float(abs(samples).max()), 1e-4))
         # The line needs a moment to begin, and a listener one between two sentences.
-        samples = numpy.concatenate([numpy.zeros(rate // 8, numpy.float32), samples, numpy.zeros(rate // 5, numpy.float32)])
+        samples = numpy.concatenate([numpy.zeros(rate // 8, numpy.float32), samples,
+                                     numpy.zeros(rate // (20 if text[-1:] in ",;:" else 5), numpy.float32)])
         path = voice_agent.tempfile.mktemp(suffix=".wav")
         with wave.open(path, "wb") as w:
             w.setnchannels(1)
@@ -252,11 +245,11 @@ class Speech:
             w.writeframes((samples.clip(-1, 1) * 32767).astype("<i2").tobytes())
         return path
 
-    def sample(self, voice):
-        """A recording of a voice, to choose by."""
-        path = TMP / f"sample-{voice}{'-robot' * self.robot}.wav"
+    def sample(self):
+        """A recording of the voice, to hear it without a call."""
+        path = TMP / "sample.wav"
         if not path.exists():
-            os.replace(self.record(SAMPLE, voice), path)
+            os.replace(self.record(SAMPLE), path)
         return path
 
     def hear(self, sound):
@@ -275,20 +268,59 @@ class Speech:
         if parts and BIG_EARS.exists():  # it understands more with everything around it
             parts = [(parts[0][0], parts[-1][1])]
         words = []
+        hints = "/".join(n for n in self.names if len(n) > 3) if BIG_EARS.exists() else ""  # short ones fit everywhere
         for start, end in parts:
-            stream = ears.create_stream()
+            stream = ears.create_stream(hotwords=hints) if hints else ears.create_stream()
             stream.accept_waveform(16000, sound[start:end])
             ears.decode_stream(stream)
             words.append(stream.result.text)
         text = " ".join(" ".join(words).split())
         return text if re.search(r"\w", text) else ""
 
+    def follow(self, sound):
+        """What was said, and how much it sounded like the end."""
+        done = self.aside.submit(self.load(turns=True).done, sound)
+        return self.hear(sound), done.result()
 
-def voice_finder(longest=60):
+
+class Turns:
+    """Tells by the melody of speech whether somebody is done, or only takes a breath."""
+
+    def __init__(self):
+        self.model = None
+        try:
+            import onnxruntime
+            sys.path.append(str(HERE / "models/turns"))
+            import features
+            self.features = features.compute_whisper_log_mel_features
+            options = onnxruntime.SessionOptions()
+            options.intra_op_num_threads = 1
+            self.model = onnxruntime.InferenceSession(str(HERE / "models/turns/model.onnx"), options,
+                                                      providers=["CPUExecutionProvider"])
+        except Exception as e:  # it works without, only slower
+            log(f"Can't listen for the end of sentences: {e}")
+
+    def done(self, sound):
+        """From 0 to 1, or None if it can't tell."""
+        if self.model is None:
+            return None
+        sound = sound[-8 * 16000:]
+        sound = numpy.pad(sound, (8 * 16000 - len(sound), 0)).astype(numpy.float32)
+        return float(self.model.run(None, {"input_features": self.features(sound)[None]})[0].ravel()[0])
+
+
+def aloud(text):
+    """The text as somebody would read it to you."""
+    for pattern, spoken in ALOUD:
+        text = pattern.sub(spoken, text)
+    return text.strip()
+
+
+def voice_finder(longest=60, silence=0.3):
     """Tells speech from other sounds, however loud or quiet they are."""
     return sherpa_onnx.VoiceActivityDetector(sherpa_onnx.VadModelConfig(
         silero_vad=sherpa_onnx.SileroVadModelConfig(
-            model=str(HERE / "models/vad.onnx"), threshold=0.4, min_silence_duration=0.3,
+            model=str(HERE / "models/vad.onnx"), threshold=0.4, min_silence_duration=silence,
             min_speech_duration=0.1, max_speech_duration=longest),
         sample_rate=16000), buffer_size_in_seconds=90)
 
@@ -296,19 +328,31 @@ def voice_finder(longest=60):
 def sentences(text):
     """The text in parts that can be spoken one by one, so that the first is ready soon."""
     parts = []
-    for part in re.split(r"(?<=[.?!])\s+", text.strip()):
+    for part in re.split(r"(?<=[.?!])(?<!\b[DM]r\.)(?<!\bMs\.)(?<!\bMrs\.)(?<!\be\.g\.)(?<!\bi\.e\.)(?<!\bvs\.)\s+", text.strip()):
         if parts and len(parts[-1]) < 20:  # too short to get the next one ready meanwhile
             parts[-1] += " " + part
         else:
             parts.append(part)
+    if len(parts[0]) > 70:  # the first one shouldn't keep them waiting
+        pause = re.compile(r"[,;:](?=\s.{20})").search(parts[0], 24)
+        if pause and pause.end() < 80:
+            parts[:1] = [parts[0][:pause.end()], parts[0][pause.end():].strip()]
     return parts
 
 
-def patience(text):
+def patience(text, done=None):
     """How many seconds of silence mean that they are done, and not looking for a word."""
-    if re.findall(r"[\w']+", text.lower())[-1] in UNFINISHED:
-        return 2.3
-    return 0.8 if text[-1] in ".?!" else 1.3
+    words = re.findall(r"[\w']+", text.lower())
+    if words[-1] in UNFINISHED:
+        return 2.6
+    whole = text[-1] in ".?!"
+    if 1 < len(words) < 8 and words[0] in OPENING and "," not in text[4:-1] and text[-1] != "?":
+        return 1.8  # "If the backup fails" sounds complete, but something has to follow
+    if done is not None and done > 0.8:
+        return 0.6 if whole else 0.8
+    if done is not None and done < 0.2:
+        return 1.6 if whole else 2.1
+    return 1.1 if whole else 1.6
 
 
 speech = Speech()
@@ -482,11 +526,11 @@ class Line(voice_agent.CallSession):
 
     def listen_from(self, begin):
         """What they say from there on. Waits longer if they seem to look for a word."""
-        finder, fed = voice_finder(), begin
+        finder, fed = voice_finder(silence=SHORTEST), begin
         first = last = guess = None  # where speech began and ended, and what it could be up to there
         kept, waited = [], begin
         while True:
-            time.sleep(0.1)
+            time.sleep(0.05)
             sound = self.tape.read()
             while fed + 512 <= len(sound):
                 finder.accept_waveform(sound[fed:fed + 512])
@@ -501,18 +545,18 @@ class Line(voice_agent.CallSession):
                     break
                 continue
             if guess and last > guess[0]:  # they go on
-                if guess[1].done() and guess[0] - first > 8 * 16000 and guess[1].result():
-                    kept.append(guess[1].result())  # no need to work through it again
+                if guess[1].done() and guess[0] - first > 8 * 16000 and guess[1].result()[0]:
+                    kept.append(guess[1].result()[0])  # no need to work through it again
                     first = guess[0]
                 guess = None
-            quiet = (fed - last) / 16000
-            if guess is None and (quiet > 0.1 or over):
-                guess = last, speech.pool.submit(speech.hear, sound[first:])
+            quiet = SHORTEST + (fed - last) / 16000
+            if guess is None and (quiet > SHORTEST + 0.03 or over):
+                guess = last, speech.pool.submit(speech.follow, sound[first:])
             if guess and (over or guess[1].done()):
-                text = guess[1].result()
-                if over or text and quiet > patience(text):
+                text, done = guess[1].result()
+                if over or text and quiet > patience(text, done):
                     kept.append(text)
-                    self.pace["hear"].append(0.3 + (len(self.tape.read()) - last) / 16000)
+                    self.pace["hear"].append(SHORTEST + (len(self.tape.read()) - last) / 16000)
                     break
                 if not text:  # a cough, or a door
                     first, waited, guess = None, fed, None
@@ -688,7 +732,10 @@ async def call_start(opening_line: str) -> str:
     """
     def run():
         problem = phone.ring(opening_line)
-        return f"No call. {problem}" if problem else told(phone.turn(opening_line))
+        if problem:
+            return f"No call. {problem}"
+        names = f" Names and words they may use, which could be written wrong: {', '.join(speech.names)}." if speech.names else ""
+        return told(phone.turn(opening_line)) + names
     return await phone.do(run)
 
 
@@ -734,7 +781,7 @@ async def get_conversation() -> str:
 
 def state():
     return JSONResponse({"user": phone.user, "now": phone.now, "result": phone.result,
-                         "voice": speech.voice, "robot": speech.robot,
+                         "names": speech.names,
                          "pace": {k: round(sum(v) / len(v), 1) for k, v in phone.pace.items() if v},
                          "talking": phone.talking() or phone.busy > 0}, headers={"Cache-Control": "no-store"})
 
@@ -775,29 +822,23 @@ async def set_account(request):
     return JSONResponse({"user": user})
 
 
-def which(value):
-    return int(value) if re.fullmatch(r"\d{1,2}", str(value), re.ASCII) and int(value) < VOICES else None
-
-
-@mcp.custom_route("/voice", methods=["POST"])
-async def set_voice(request):
-    ask = await request.json()
-    voice, robot = which(ask.get("voice")), ask.get("robot")
-    if voice is None and not isinstance(robot, bool):
-        return JSONResponse({"error": "There's no such voice."}, 400)
-    speech.choose(voice, robot if isinstance(robot, bool) else None)
+@mcp.custom_route("/names", methods=["POST"])
+async def set_names(request):
+    if phone.busy or phone.talking():
+        return JSONResponse({"error": "There's a call right now. Try again after it."}, 409)
+    names = re.split(r"[\n,]", str((await request.json()).get("names", "")))
+    # Other signs mean something to the model that listens.
+    names = [" ".join(re.sub(r"[^\w\s'’.-]", " ", name).split())[:40] for name in names]
+    speech.learn(list(dict.fromkeys(name for name in names if name))[:50])
     return state()
 
 
 @mcp.custom_route("/sample", methods=["GET"])
 async def get_sample(request):
-    voice = which(request.query_params.get("voice"))
-    if voice is None:
-        return JSONResponse({"error": "There's no such voice."}, 400)
     if phone.talking() or phone.busy:  # it would slow down the call
         return JSONResponse({"error": "There's a call right now. Try again after it."}, 409)
-    phone.touched = time.time()  # keeps the models for the next one
-    path = await asyncio.get_running_loop().run_in_executor(speech.pool, speech.sample, voice)
+    phone.touched = time.time()  # keeps the models for a while
+    path = await asyncio.get_running_loop().run_in_executor(speech.pool, speech.sample)
     return FileResponse(path, media_type="audio/wav", headers={"Cache-Control": "no-store"})
 
 

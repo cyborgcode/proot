@@ -1,8 +1,8 @@
 # The engine is Ringback's, and the calls themselves are made by PJSIP, which
 # nobody offers ready-made for phones. Only the parts of it that calls need get
-# compiled. Speech comes from sherpa-onnx, with the voices of Supertonic 3 and a
-# volunteer from the north of England (openslr.org/83, CC BY-SA 4.0),
-# Silero to notice when somebody speaks, and NVIDIA's Parakeet to understand it.
+# compiled. Speech comes from sherpa-onnx, with a voice of Supertonic 3,
+# Silero to notice when somebody speaks, Smart Turn (BSD) to notice when they
+# are done, and NVIDIA's Parakeet to understand it.
 # With little memory it's Moonshine, which mishears more.
 need_python
 need_pkg ca-certificates bzip2
@@ -21,6 +21,9 @@ say "Installing what it needs to speak and understand"
 venv/bin/python -c '' 2>/dev/null || python3 -m venv --clear venv
 venv/bin/python -m pip install --disable-pip-version-check --no-input --only-binary :all: \
 	mcp==1.30.0 sherpa-onnx==1.13.8 'numpy>=2,<3'
+# Without this one it only waits a little longer until it answers.
+venv/bin/python -m pip install --disable-pip-version-check --no-input --only-binary :all: 'onnxruntime>=1.20,<2' 'numpy>=2,<3' ||
+	echo "Going on without the part that notices early when you're done."
 models=https://github.com/k2-fsa/sherpa-onnx/releases/download
 # model NAME ADDRESS SHA256
 model() {
@@ -33,8 +36,7 @@ model() {
 }
 model voice "$models/tts-models/sherpa-onnx-supertonic-3-tts-int8-2026-05-11.tar.bz2" \
 	82fa96f91c4ef8abaae3a14a3f4153facf88bed821d1f7331cec2700f432c427
-model british "$models/tts-models/vits-piper-en_GB-northern_english_male-medium.tar.bz2" \
-	2bb2c1e709f58c11f17c693b3b38f500e110e7f54f2651774ec48b8d41f12c55
+rm -rf models/british voice robot # there were more voices once
 if [ "$(awk '/^MemTotal:/ { print int($2 / 1000) }' /proc/meminfo)" -ge 5000 ]; then
 	model parakeet "$models/asr-models/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming.tar.bz2" \
 		99f63605b3a85a54c250c0869670a687b7d6598a47bf2421515e1f839a76e150
@@ -46,6 +48,23 @@ else
 fi
 [ -f models/vad.onnx ] || fetch "$models/asr-models/silero_vad.onnx" \
 	9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6 models/vad.onnx
+if [ ! -f models/turns/.done-3.2 ]; then
+	# The model comes inside of Pipecat, of which nothing else is needed.
+	fetch "https://files.pythonhosted.org/packages/30/5b/65af97703819852bc90263a9e9461b037344afc896a74b4f532deef0d5ca/pipecat_ai-1.19.0-py3-none-any.whl" \
+		c64cb496400753d764db4695a5ca0fc5d3280d069112ae26d64286c1a9ca2d19 pipecat.zip
+	rm -rf models/turns && mkdir -p models/turns
+	venv/bin/python - <<'END'
+import zipfile
+with zipfile.ZipFile("pipecat.zip") as z:
+    for name, path in (("model.onnx", "pipecat/audio/turn/smart_turn/data/smart-turn-v3.2-cpu.onnx"),
+                       ("features.py", "pipecat/audio/turn/smart_turn/_whisper_features.py"),
+                       ("LICENSE", "pipecat_ai-1.19.0.dist-info/licenses/LICENSE")):
+        with open("models/turns/" + name, "wb") as f:
+            f.write(z.read(path))
+END
+	rm pipecat.zip
+	touch models/turns/.done-3.2
+fi
 
 # Compiled for one version of Python, and with what the system had then.
 pj=2.17
