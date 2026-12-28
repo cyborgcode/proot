@@ -6,12 +6,16 @@ import base64
 import json
 import time
 import types
+import urllib.error
+import urllib.parse
+import urllib.request
 
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus, WebSocketException
 
 URL = ("wss://generativelanguage.googleapis.com/ws/"
        "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent")
+LIBRARY = "https://generativelanguage.googleapis.com/v1beta/voices"
 MODELS = ["gemini-4-live", "gemini-live-1"]  # the first one has no daily limit in the free plan
 HEARS, SPEAKS = 16000, 24000  # samples a second
 QUIET = 90       # seconds without a word from anyone until we hang up
@@ -43,6 +47,13 @@ def explain(e, key=""):
         words = e.rcvd.reason if e.rcvd else ""
     elif isinstance(e, InvalidStatus):
         words = f"error {e.response.status_code}. " + (e.response.body or b"").decode(errors="replace")
+    elif isinstance(e, urllib.error.HTTPError):
+        words = e.read(5000).decode(errors="replace")
+        try:
+            words = json.loads(words)["error"]["message"]
+        except (ValueError, KeyError, TypeError):
+            words = ""
+        words = f"error {e.code}. {words}"
     elif isinstance(e, (OSError, asyncio.TimeoutError)):
         return "This server couldn't reach Google. Is it online?"
     words = " ".join(words.split())
@@ -59,7 +70,34 @@ def explain(e, key=""):
         return "Gemini doesn't know this voice."
     if "is not found" in low or "not supported for" in low:
         return "Your key can't use this model."
+    if isinstance(e, urllib.error.HTTPError):
+        return f"Google says {words[:200]}"
     return f"Google ended the connection: {words[:200]}" if words else "Google ended the connection."
+
+
+def library(key):
+    """All voices that Google offers ready-made, more than 2,000. It takes a few seconds. Raises a Problem."""
+    found, page = [], ""
+    try:
+        for _ in range(20):
+            ask = {"type": "prebuilt", "page_size": 1000} | ({"page_token": page} if page else {})
+            request = urllib.request.Request(LIBRARY + "?" + urllib.parse.urlencode(ask), headers={"x-goog-api-key": key})
+            with urllib.request.urlopen(request, timeout=20) as answer:
+                part = json.load(answer)
+            for v in part.get("voices") or []:
+                if v.get("id") and v.get("type", "prebuilt") == "prebuilt":
+                    found.append({"id": v["id"], "name": v.get("display_name") or v["id"], "language": v.get("language_code") or "",
+                                  "gender": (v.get("gender") or "").lower(), "accent": v.get("accent") or "",
+                                  "kind": v.get("persona") or "", "use": v.get("context") or "",
+                                  "about": (v.get("description") or "")[:200]})
+            page = part.get("next_page_token")
+            if not page:
+                break
+    except (OSError, ValueError, AttributeError, TypeError) as e:
+        raise Problem(explain(e, key)) from e
+    if not found:
+        raise Problem("Google sent an empty list.")
+    return found
 
 
 class Conversation:

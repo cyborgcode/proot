@@ -13,6 +13,7 @@ All of it is on the socket $APP_SOCK, which only the owner's programs can open.
 import asyncio
 import ctypes
 import functools
+import gzip
 import json
 import os
 import re
@@ -20,6 +21,7 @@ import shutil
 import sys
 import threading
 import time
+import urllib.parse
 import wave
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -27,6 +29,7 @@ from pathlib import Path
 HERE = Path(os.environ["APP_DIR"])
 ACCOUNT = HERE / "account.json"
 GEMINI_VOICES = HERE / "voices"  # how those sound that were tried
+LIBRARY = HERE / "voices.json.gz"  # what Google offers, as the page gets it
 GEMINI = HERE / "gemini.json"  # the key, and whether Gemini does the talking
 BIG_EARS = HERE / "models/parakeet"  # understands more, but not everyone has the memory for it
 TMP = HERE / "tmp"  # what's said in a call passes through here
@@ -961,12 +964,14 @@ async def set_account(request):
 
 
 asking_gemini = asyncio.Lock()
+asking_library = asyncio.Lock()
+tapped = None  # the voice that was chosen last. Those tapped before it needn't be asked for anymore
 
 
 async def gemini_sample(settings, again=False):
     """A recording of Gemini's voice. The first time it has to speak, which also tells
     whether the key, the model and the voice are right."""
-    path = GEMINI_VOICES / f"{settings['model']} {settings.get('voice', '')}.wav"
+    path = GEMINI_VOICES / f"{settings['model']} {urllib.parse.quote(settings.get('voice', ''), safe=' ')[:200]}.wav"
     if again or not path.exists():
         sound = await gemini.Conversation(settings["key"], settings["model"], settings.get("voice", ""),
                                           "Hi, it's Gemini, calling from your server. Do you have a minute?", say=log).sample()
@@ -977,19 +982,26 @@ async def gemini_sample(settings, again=False):
             w.setframerate(gemini.SPEAKS)
             w.writeframes(sound)
         os.replace(TMP / "voice.wav", path)
+        for old in sorted(GEMINI_VOICES.iterdir(), key=lambda p: p.stat().st_mtime)[:-100]:  # 250 KB each
+            old.unlink()
     return path
 
 
 def voice_name(text):
     name = " ".join(str(text).split())
-    return name if re.fullmatch(r"[\w .-]{0,80}", name, re.ASCII) else None
+    return name if len(name) <= 100 and name.isprintable() else None
 
 
 @mcp.custom_route("/gemini", methods=["POST"])
 async def set_gemini(request):
     """Takes what should change: on, key, model or voice."""
+    global tapped
     ask = await request.json()
+    if "voice" in ask:
+        tapped = voice_name(ask["voice"])
     async with asking_gemini:
+        if "voice" in ask and tapped != voice_name(ask["voice"]):
+            return state()
         if phone.taken():
             return JSONResponse({"error": "There's a call right now. Try again after it."}, 409)
         if ask.get("forget"):
@@ -1019,8 +1031,26 @@ async def set_gemini(request):
         return state()
 
 
+@mcp.custom_route("/voices", methods=["GET"])
+async def voices(request):
+    """Google's voices to choose from. They're asked for again after a day."""
+    async with asking_library:
+        if not LIBRARY.exists() or time.time() - LIBRARY.stat().st_mtime > 86400:
+            try:
+                found = await asyncio.to_thread(gemini.library, phone.settings.get("key", ""))
+                part = LIBRARY.with_suffix(".part")
+                part.write_bytes(gzip.compress(json.dumps({"voices": found}, ensure_ascii=False).encode()))
+                os.replace(part, LIBRARY)
+            except gemini.Problem as e:
+                log(f"Google's voices: {e}")
+                if not LIBRARY.exists():
+                    return JSONResponse({"error": str(e)}, 502)
+    return FileResponse(LIBRARY, media_type="application/json", headers={"Content-Encoding": "gzip", "Cache-Control": "no-cache"})
+
+
 @mcp.custom_route("/sample", methods=["GET"])
 async def get_sample(request):
+    global tapped
     if phone.taken():  # it would slow down the call
         return JSONResponse({"error": "There's a call right now. Try again after it."}, 409)
     if phone.settings.get("on"):
@@ -1028,7 +1058,10 @@ async def get_sample(request):
         if voice is None:
             return JSONResponse({"error": "That isn't the name of a voice."}, 400)
         try:
+            tapped = voice
             async with asking_gemini:
+                if tapped != voice:
+                    return JSONResponse({"error": "Another voice was chosen."}, 409)
                 path = await gemini_sample(phone.settings | {"voice": voice})
         except gemini.Problem as e:
             return JSONResponse({"error": str(e)}, 502)

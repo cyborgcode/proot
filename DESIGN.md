@@ -207,6 +207,8 @@ phone is slower than the computers it was made for:
   Gemini has one tool, to hang up. Google ends connections after some minutes, so the app connects again where the
   conversation was. Old parts of long calls are dropped at 12,000 tokens, because every answer may count all of them
   again, and the free plan allows 65,000 a minute. If Google rejects these finer settings, it goes on without them.
+  The voices to choose from come from Google's list, which is asked for once a day. It has no recordings, so Gemini says
+  a sentence with every voice that's tapped, and the last 100 of these are kept.
 - **Weak Wi-Fi.** The sound is marked as a call, takes 32 kbit/s, and carries spare data for small gaps. The models run at
   a lower priority than the sending.
 - **PJSIP** makes the calls, and has to be compiled. Leaving out sound cards, video and rare codecs makes that a matter
