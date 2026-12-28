@@ -18,7 +18,10 @@ import (
 // assets serves the embedded web UI so that a second visit costs one tiny
 // request: index.html names every file with its content hash, and files
 // asked for by hash are cached forever.
-type assets struct{ files map[string]*asset }
+type assets struct {
+	files map[string]*asset
+	page  string // changes whenever the page does
+}
 
 type asset struct {
 	body  []byte
@@ -50,18 +53,35 @@ func newAssets(web fs.FS) (*assets, error) {
 	if index == nil {
 		return nil, fmt.Errorf("the web UI is missing from this build")
 	}
-	a.add("index.html", assetRef.ReplaceAllFunc(index.body, func(m []byte) []byte {
+	page := assetRef.ReplaceAllFunc(index.body, func(m []byte) []byte {
 		p := assetRef.FindSubmatch(m)
 		if f := a.files[string(p[2])]; f != nil {
 			return fmt.Appendf(nil, `%s="%s?v=%s"`, p[1], p[2], f.hash)
 		}
 		return m
-	}))
+	})
+	sum := sha256.New()
+	sum.Write(page)
+	sw := a.files["sw.js"]
+	if sw != nil {
+		sum.Write(sw.body)
+	}
+	a.page = hex.EncodeToString(sum.Sum(nil)[:6])
+	own := func(b []byte) []byte { return bytes.ReplaceAll(b, []byte("__PAGE__"), []byte(a.page)) }
+	if sw != nil {
+		// Installed apps keep everything the page names. The part of the
+		// terminal that only computers use follows when it's needed.
+		var files []string
+		for _, m := range assetRef.FindAllSubmatch(page, -1) {
+			if ref := string(m[2]); strings.Contains(ref, "?v=") && !strings.Contains(ref, "webgl") {
+				files = append(files, ref)
+			}
+		}
+		a.add("sw.js", bytes.Replace(own(sw.body), []byte("__FILES__"), []byte(strings.Join(files, `", "`)), 1))
+	}
+	a.add("index.html", own(page))
 	return a, nil
 }
-
-// version changes whenever the page does.
-func (a *assets) version() string { return a.files["index.html"].hash }
 
 func (a *assets) add(name string, body []byte) {
 	sum := sha256.Sum256(body)

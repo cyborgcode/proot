@@ -64,9 +64,7 @@ pretend server behind it, so tap whatever you like.
    phoned serve --listen 0.0.0.0:8689
    ```
 
-3. It shows a link and a QR code. Open that on any device in your network, then choose **Add to Home screen** in the
-   browser's menu. iPhones ask you to sign in once more there: in the browser, tap **Settings → Copy link**, and paste
-   it in the new app.
+3. It shows a link and a QR code. Open that on any device in your network.
 
 Then have a look at [keeping it running](#keep-it-running-on-android), because Android likes to close things.
 
@@ -155,6 +153,10 @@ Get **Online** from phoned's store and open it. It takes you through the rest:
 <img src="docs/online.webp" width="32%" alt="The app Online: install Tailscale on the other device, then open a link or scan its code">
 <img src="docs/claude.webp" width="32%" alt="The app Online: the address and the key for Claude, with the steps for adding them, and a switch that lets Claude send messages">
 </div>
+
+That address also makes phoned a real app: open **Settings → Install**. It gets its own icon, opens at once even when the
+server is away, and updates itself whenever your server does. iPhones ask for your sign-in link once more; the steps
+there show how. On a plain `http://` address browsers only add a shortcut.
 
 Only your own devices get in, and everything travels encrypted. On an Android phone Online leaves the VPN alone, so
 that stays free for something else.

@@ -12,7 +12,7 @@ function lock() {
     input.value ? enter(input.value) : input.focus();
   };
   const el = h("div", { id: "lock" }, h("form", { onsubmit: (e) => { e.preventDefault(); enter(input.value); } },
-    h("img", { src: "icon.svg", alt: "", width: 84, height: 84 }),
+    h("img", { src: $('link[rel="icon"]').href, alt: "", width: 84, height: 84 }),
     h("h1", "Sign in to phoned"),
     h("p", "Paste your sign-in link or your token."),
     h("div.join", input, navigator.clipboard?.readText && h("button", { type: "button", onclick: paste }, "Paste")),
@@ -52,6 +52,7 @@ function enter(t) {
   Fit.start();
   Home.start();
   Home.feed(true);
+  App.start();
   if (token) Live.start(); else lock();
   // Back to where this address points, as soon as we know the apps.
   if (S.loaded) Shell.route();

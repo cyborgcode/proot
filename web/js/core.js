@@ -207,14 +207,12 @@ const Live = {
   take(m, raw) {
     switch (m.t) {
       case "state":
-        // phoned was updated, and this page belongs to the old one.
-        if (this.page && this.page !== m.page) return location.reload();
-        this.page = m.page;
+        if (PAGE && PAGE !== m.page) App.renew(m.page);
         S.apps = m.apps || []; S.settings = m.settings || {}; S.host = m.host || {};
         S.loaded = true;
         this.set(true);
         saved.set("state", raw);
-        if (saved.get("updating") === S.host.version) { saved.set("updating", null); toast(`phoned ${S.host.version} is running`); }
+        if (saved.get("updating") === S.host.version && (!PAGE || PAGE === m.page)) { saved.set("updating", null); toast(`phoned ${S.host.version} is running`); }
         emit("apps");
         break;
       case "stats": S.stats = m.apps || {}; S.sys = m.sys; emit("stats"); break;

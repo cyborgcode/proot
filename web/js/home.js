@@ -157,6 +157,7 @@ const Home = {
 
   draw() {
     document.documentElement.dataset.wallpaper = S.settings.wallpaper in WALLPAPERS ? S.settings.wallpaper : "dusk";
+    tint();
     if (Shell.active) return; // drawn when home comes back
     this.card();
     this.notices();
@@ -247,11 +248,11 @@ const Home = {
     el.replaceChildren(
       h("span.who", h("b", S.host.name || "phoned"),
         h("span", S.loaded ? (up ? plural(up, "app") + " running" : "Nothing running") : "")),
-      h("span.link", h("i"), S.live ? (S.rtt != null ? S.rtt + " ms" : "Connected") : S.loaded ? "Reconnecting" : "Connecting"),
-      sys && h("span.meters",
+      h("span.link", h("i"), S.live ? (S.rtt != null ? S.rtt + " ms" : "Connected") : App.away ? "Offline" : S.loaded ? "Reconnecting" : "Connecting"),
+      ...[sys && h("span.meters",
         meter("Memory", sys.mem_total - sys.mem_free, sys.mem_total, bytes(sys.mem_free) + " free"),
         meter("Storage", sys.disk_total - sys.disk_free, sys.disk_total, bytes(sys.disk_free) + " free"),
-        sys.battery != null && meter("Battery", sys.battery, 100, sys.battery + "%" + (sys.charging ? ", charging" : ""))));
+        sys.battery != null && meter("Battery", sys.battery, 100, sys.battery + "%" + (sys.charging ? ", charging" : "")))].filter(Boolean));
   },
 
   /* Things that need a person, one card each. */
@@ -268,10 +269,11 @@ const Home = {
     for (const a of S.apps.filter((a) => ["crashloop", "install-failed"].includes(a.status) && !gone.has(key(a))).slice(0, 2)) {
       list.push({ id: a.id, kind: "bad", apps: [a], text: a.status === "crashloop" ? `${a.name} keeps crashing` : `${a.name} couldn't be installed`, more: "", yes: "What happened?", go: () => whyItFailed(a) });
     }
+    list.unshift(...App.notes());
     keyed($("#notes"), list, (n) => n.id + n.text + n.more, (n) => h("div.note." + n.kind,
-      n.apps.length === 1 && tile(n.apps[0]), h("div", h("b", n.text), n.more && h("small", n.more)),
+      n.apps?.length === 1 && tile(n.apps[0]), h("div", h("b", n.text), n.more && h("small", n.more)),
       h("button", { onclick: n.go }, n.yes),
-      h("button.round", { "aria-label": "Dismiss", onclick: () => { n.apps.forEach((a) => gone.add(key(a))); this.notices(); } }, icon("close"))));
+      (n.apps || n.hide) && h("button.round", { "aria-label": "Dismiss", onclick: () => { n.hide?.(); n.apps?.forEach((a) => gone.add(key(a))); this.notices(); } }, icon("close"))));
   },
 
   /* --- arranging --- */

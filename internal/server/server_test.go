@@ -58,7 +58,7 @@ func start(t *testing.T) *phoned {
 	os.Unsetenv("TMUX")
 	t.Setenv("HOME", dir)
 	s, err := New(Options{Listen: "127.0.0.1:0", AppPorts: [2]int{20000, 60000}, Version: "test",
-		Web: fstest.MapFS{"index.html": {Data: []byte(`<script src="js/a.js"></script>`)}, "js/a.js": {Data: []byte("let a = 1;")}}})
+		Web: fstest.MapFS{"index.html": {Data: []byte(`<script src="js/a.js"></script><meta content="__PAGE__">`)}, "sw.js": {Data: []byte(`V = "__PAGE__", F = ["__FILES__"]`)}, "js/a.js": {Data: []byte("let a = 1;")}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -801,6 +801,11 @@ func TestAuthAndValidation(t *testing.T) {
 	if !strings.HasPrefix(src, "js/a.js?v=") || !strings.Contains(r.Header.Get("Content-Security-Policy"), "frame-ancestors 'none'") {
 		t.Errorf("page: %s %v", page, r.Header)
 	}
+	// Installed apps store exactly the files that the page names, and know which page that is.
+	r, _ = http.Get(p.url + "/sw.js")
+	if sw, _ := io.ReadAll(r.Body); string(sw) != `V = "`+p.s.assets.page+`", F = ["`+src+`"]` || !strings.Contains(string(page), p.s.assets.page) || r.Header.Get("Cache-Control") != "no-cache" {
+		t.Errorf("sw.js: %s %v", sw, r.Header)
+	}
 	if r, _ := http.Get(p.url + "/" + src); !strings.Contains(r.Header.Get("Cache-Control"), "immutable") {
 		t.Errorf("script caching: %v", r.Header)
 	}
@@ -851,9 +856,9 @@ func TestPageVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.Body.Close()
-	if tag := strings.Trim(r.Header.Get("ETag"), `"`); tag == "" || state.Page != tag {
-		t.Errorf("the server says its page is %q, but serves %q", state.Page, tag)
+	defer r.Body.Close()
+	if page, _ := io.ReadAll(r.Body); state.Page == "" || !strings.Contains(string(page), `content="`+state.Page+`"`) {
+		t.Errorf("the server says its page is %q, but serves %s", state.Page, page)
 	}
 }
 

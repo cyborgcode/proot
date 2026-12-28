@@ -68,10 +68,13 @@ small { font-size: 13px; color: var(--dim); }
 #notes:empty { display: none; }
 .note { display: flex; align-items: center; gap: 11px; padding: 10px 10px 10px 12px; border-radius: 18px; background: #f3f5fb; color: #151a29; }
 .note .tile { --s: 34px; }
+.note.news { background: #ffe9a8; }
+.note.news small { color: #5c4c18; }
 .note > div { flex: 1; min-width: 0; display: grid; line-height: 1.3; }
 .note small { color: #525c74; }
 .note button { background: #dfe5f3; color: #16203c; min-height: 36px; padding: 6px 12px; font-size: 14px; white-space: nowrap; }
-.note button.round { background: none; color: #525c74; padding: 0; width: 30px; min-height: 0; }
+.note.news button { background: #1b1d29; color: #fff; }
+.note button.round, .note.news button.round { background: none; color: #525c74; padding: 0; width: 30px; min-height: 0; }
 
 #home > #pages { flex: 1; min-height: 0; display: flex; overflow-x: auto; overflow-y: hidden; scroll-snap-type: x mandatory; scrollbar-width: none; margin-inline: 0; }
 #pages::-webkit-scrollbar { display: none; }
@@ -329,5 +332,11 @@ summary { cursor: pointer; font-weight: 600; }
 #lock .where { margin-top: 12px; padding: 14px 16px; border-radius: 18px; background: #0b0e1670; text-align: left; display: grid; gap: 7px; font-size: 14px; }
 #lock .where p { text-wrap: pretty; }
 code { font-family: ui-monospace, "Roboto Mono", Menlo, monospace; font-size: .93em; }
+
+.steps { list-style: none; padding: 0; counter-reset: n; display: grid; gap: 16px; }
+.steps li { counter-increment: n; display: flex; gap: 12px; }
+.steps li::before { content: counter(n); flex: none; width: 26px; height: 26px; border-radius: 50%; background: var(--panel2); display: grid; place-items: center; font-weight: 600; font-size: 14px; }
+.steps li > div { padding-top: 2px; }
+.steps button { display: flex; margin-top: 10px; }
 
 @media (prefers-reduced-motion: reduce) { *, ::before { animation-duration: .01s !important; animation-iteration-count: 1 !important; transition: none !important; } }

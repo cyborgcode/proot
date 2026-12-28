@@ -35,6 +35,7 @@ const Shell = {
     this.active = w;
     document.documentElement.classList.add("in-app");
     $("#stage").hidden = $("#nav").hidden = w.slot.hidden = false;
+    tint();
     this.bar();
     this.grow(w, from);
     w.view.show?.();

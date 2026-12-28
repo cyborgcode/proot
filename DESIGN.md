@@ -246,7 +246,12 @@ Plain JavaScript and CSS, without a framework and without a build step, built in
   under a name with their checksum, so a second visit is one small request.
 - **Windows stay alive.** Switching away from an app hides its window. The six most recently used stay open.
 - **Every window has an address,** so Back, reloading and bookmarks work.
-- **It keeps up.** After an update of phoned, open pages reload themselves. After an app was edited, its open window
+- **It's an app.** On https, a [service worker](web/sw.js) stores the page and the files it names, so an installed phoned
+  opens without waiting for the server. It never touches `/api`. Browsers don't allow this on plain http, where phoned
+  works as before.
+- **It keeps up.** The server tells every page which page it has now. If that's another one, the new files are fetched
+  first and then the page reloads, but not while a form or a web app is open: then the home screen offers it. If the old
+  page comes back all the same, the stored files are thrown away. After an app was edited, its open window
   shows what it opens now.
 - **The phone's keyboard** covers a page instead of shrinking it. Everything is inside one box that follows the visible
   part of the screen, so the terminal's extra keys sit right above the keyboard.

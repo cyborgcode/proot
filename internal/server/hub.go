@@ -200,7 +200,7 @@ func (s *Server) stateMessage() []byte {
 		return message("error", map[string]any{"error": err.Error()})
 	}
 	return message("state", map[string]any{
-		"apps": views, "settings": settings, "page": s.assets.version(),
+		"apps": views, "settings": settings, "page": s.assets.page,
 		"host": map[string]any{"name": hostName(settings), "version": s.opt.Version, "arch": runtime.GOARCH, "android": onAndroid},
 	})
 }
