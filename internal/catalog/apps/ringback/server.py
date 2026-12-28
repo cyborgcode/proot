@@ -26,12 +26,12 @@ from pathlib import Path
 
 HERE = Path(os.environ["APP_DIR"])
 ACCOUNT = HERE / "account.json"
+GEMINI_VOICES = HERE / "voices"  # how those sound that were tried
 GEMINI = HERE / "gemini.json"  # the key, and whether Gemini does the talking
 BIG_EARS = HERE / "models/parakeet"  # understands more, but not everyone has the memory for it
 TMP = HERE / "tmp"  # what's said in a call passes through here
 shutil.rmtree(TMP, ignore_errors=True)
 TMP.mkdir(mode=0o700)
-GEMINI_SAMPLE = TMP / "gemini.wav"
 os.environ["TMPDIR"] = str(TMP)
 os.environ.setdefault("VOICE_CA", "/etc/ssl/certs/ca-certificates.crt")
 sys.path[:0] = [str(HERE / "lib"), str(HERE / "ringback")]
@@ -960,47 +960,63 @@ async def set_account(request):
     return JSONResponse({"user": user})
 
 
-async def gemini_sample(settings):
-    """Has Gemini say something, and keeps that for the page."""
-    sound = await gemini.Conversation(settings["key"], settings["model"], settings.get("voice", ""),
-                                      SAMPLE.replace("Claude", "Gemini"), say=log).sample()
-    with wave.open(str(GEMINI_SAMPLE), "wb") as w:
-        w.setnchannels(1)
-        w.setsampwidth(2)
-        w.setframerate(gemini.SPEAKS)
-        w.writeframes(sound)
+asking_gemini = asyncio.Lock()
+
+
+async def gemini_sample(settings, again=False):
+    """A recording of Gemini's voice. The first time it has to speak, which also tells
+    whether the key, the model and the voice are right."""
+    path = GEMINI_VOICES / f"{settings['model']} {settings.get('voice', '')}.wav"
+    if again or not path.exists():
+        sound = await gemini.Conversation(settings["key"], settings["model"], settings.get("voice", ""),
+                                          "Hi, it's Gemini, calling from your server. Do you have a minute?", say=log).sample()
+        GEMINI_VOICES.mkdir(exist_ok=True)
+        with wave.open(str(TMP / "voice.wav"), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(gemini.SPEAKS)
+            w.writeframes(sound)
+        os.replace(TMP / "voice.wav", path)
+    return path
+
+
+def voice_name(text):
+    name = " ".join(str(text).split())
+    return name if re.fullmatch(r"[\w .-]{0,80}", name, re.ASCII) else None
 
 
 @mcp.custom_route("/gemini", methods=["POST"])
 async def set_gemini(request):
+    """Takes what should change: on, key, model or voice."""
     ask = await request.json()
-    if phone.taken():
-        return JSONResponse({"error": "There's a call right now. Try again after it."}, 409)
-    if ask.get("forget"):
-        GEMINI.unlink(missing_ok=True)
-        phone.settings = {}
-        return state()
-    new = phone.settings | {"on": bool(ask.get("on"))}
-    if key := str(ask.get("key", "")).strip():
-        new["key"] = key
-    if ask.get("model") in gemini.MODELS:
-        new["model"] = ask["model"]
-    new.setdefault("model", gemini.MODELS[0])
-    if "voice" in ask:
-        new["voice"] = " ".join(str(ask["voice"]).split())
-        if not re.fullmatch(r"[\w .-]{0,80}", new["voice"], re.ASCII):
-            return JSONResponse({"error": "That isn't the name of a voice."}, 400)
-    if new["on"]:
-        if not re.fullmatch(r"[\w.-]{10,300}", new.get("key", ""), re.ASCII):
-            return JSONResponse({"error": "That isn't an API key." if key else "The API key is missing."}, 400)
-        if new != phone.settings | {"on": True} or not GEMINI_SAMPLE.exists():
-            try:  # the key, the model and the voice
-                await gemini_sample(new)
+    async with asking_gemini:
+        if phone.taken():
+            return JSONResponse({"error": "There's a call right now. Try again after it."}, 409)
+        if ask.get("forget"):
+            GEMINI.unlink(missing_ok=True)
+            phone.settings = {}
+            return state()
+        new = {"on": False, "model": gemini.MODELS[0], "voice": ""} | phone.settings
+        if "on" in ask:
+            new["on"] = bool(ask["on"])
+        if key := str(ask.get("key", "")).strip():
+            new["key"] = key
+        if ask.get("model") in gemini.MODELS:
+            new["model"] = ask["model"]
+        if "voice" in ask:
+            new["voice"] = voice_name(ask["voice"])
+            if new["voice"] is None:
+                return JSONResponse({"error": "That isn't the name of a voice."}, 400)
+        if new["on"]:
+            if not re.fullmatch(r"[\w.-]{10,300}", new.get("key", ""), re.ASCII):
+                return JSONResponse({"error": "That isn't an API key." if key else "The API key is missing."}, 400)
+            try:
+                await gemini_sample(new, new["key"] != phone.settings.get("key"))
             except gemini.Problem as e:
                 return JSONResponse({"error": str(e)}, 400)
-    save(GEMINI, new)
-    phone.settings = new
-    return state()
+        save(GEMINI, new)
+        phone.settings = new
+        return state()
 
 
 @mcp.custom_route("/sample", methods=["GET"])
@@ -1008,12 +1024,15 @@ async def get_sample(request):
     if phone.taken():  # it would slow down the call
         return JSONResponse({"error": "There's a call right now. Try again after it."}, 409)
     if phone.settings.get("on"):
+        voice = voice_name(request.query_params.get("voice", phone.settings.get("voice", "")))
+        if voice is None:
+            return JSONResponse({"error": "That isn't the name of a voice."}, 400)
         try:
-            if not GEMINI_SAMPLE.exists():
-                await gemini_sample(phone.settings)
+            async with asking_gemini:
+                path = await gemini_sample(phone.settings | {"voice": voice})
         except gemini.Problem as e:
             return JSONResponse({"error": str(e)}, 502)
-        return FileResponse(GEMINI_SAMPLE, media_type="audio/wav", headers={"Cache-Control": "no-store"})
+        return FileResponse(path, media_type="audio/wav", headers={"Cache-Control": "no-store"})
     phone.touched = time.time()  # keeps the models for a while
     path = await asyncio.get_running_loop().run_in_executor(speech.pool, speech.sample)
     return FileResponse(path, media_type="audio/wav", headers={"Cache-Control": "no-store"})
