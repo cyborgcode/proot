@@ -5,6 +5,7 @@ import asyncio
 import base64
 import json
 import time
+import types
 
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus, WebSocketException
@@ -54,6 +55,8 @@ def explain(e, key=""):
         return "The limit of your Gemini plan is used up for now."
     if "location" in low:
         return "Google doesn't offer Gemini's API where this server is."
+    if "voice" in low:
+        return "Gemini doesn't know this voice."
     if "is not found" in low or "not supported for" in low:
         return "Your key can't use this model."
     return f"Google ended the connection: {words[:200]}" if words else "Google ended the connection."
@@ -62,8 +65,8 @@ def explain(e, key=""):
 class Conversation:
     """One call. open connects, run talks until it's over."""
 
-    def __init__(self, key, model, opening, about=None, log=None, pace=None, say=print):
-        self.key, self.model, self.opening = key, model, opening
+    def __init__(self, key, model, voice, opening, about=None, log=None, pace=None, say=print):
+        self.key, self.model, self.voice, self.opening = key, model, voice, opening
         self.role = FOR_FUN if about is None else FOR_CLAUDE.format(about=about.strip() or "nothing more than the first line.")
         self.log = [] if log is None else log
         self.pace = [] if pace is None else pace
@@ -87,6 +90,8 @@ class Conversation:
                "systemInstruction": {"parts": [{"text": RULES.format(role=self.role)}]},
                "tools": [{"functionDeclarations": [HANG_UP]}],
                "inputAudioTranscription": {}, "outputAudioTranscription": {}}
+        if self.voice:  # or Google chooses
+            ask["generationConfig"]["speechConfig"] = {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": self.voice}}}
         if not self.plain:
             ask |= {"sessionResumption": {"handle": self.handle} if self.handle else {},
                     "contextWindowCompression": {"triggerTokens": str(REMEMBERS),
@@ -119,6 +124,29 @@ class Conversation:
     async def close(self):
         if self.ws:
             await self.ws.close()
+
+    async def sample(self):
+        """The opening as sound, without a call. Raises a Problem if that doesn't work."""
+        await self.open()
+        self.mouth = types.SimpleNamespace(sound=bytearray())
+
+        async def answer():
+            async for message in self.ws:
+                message = json.loads(message)
+                self.take(message)
+                if message.get("serverContent", {}).get("turnComplete"):
+                    return
+        try:
+            await self.ws.send(json.dumps({"realtimeInput": {"text": f"[This is a test of your voice. Say only: “{self.opening}”]"}}))
+            await asyncio.wait_for(answer(), 20)
+        except (OSError, asyncio.TimeoutError, WebSocketException) as e:
+            if not self.mouth.sound:
+                raise Problem("Gemini didn't say anything." if isinstance(e, asyncio.TimeoutError) else explain(e, self.key)) from e
+        finally:
+            await self.close()
+        if not self.mouth.sound:
+            raise Problem("Gemini didn't say anything.")
+        return bytes(self.mouth.sound)
 
     def tell(self, text):
         self.notes.append(f"[{text}]")

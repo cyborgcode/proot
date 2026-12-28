@@ -201,7 +201,7 @@ Then tell Claude: "Call me and tell me a joke."
 - What you say is turned into text on your server, and Claude gets the text. It works in English only.
 - It's more like a walkie-talkie than a person: there's a pause before each answer.
 - For a faster talk, choose **Gemini** on Ringback's page. Claude still starts the call and tells Gemini what it's about,
-  and reads what was said afterwards. You need an API key from [Google AI Studio](https://aistudio.google.com/apikey).
+  and reads what was said afterwards. You can choose its voice there too. You need an API key from [Google AI Studio](https://aistudio.google.com/apikey).
   Your voice then goes to Google; with a free key, Google may use it to improve its products, and people may listen to it.
 - After a call, Ringback's page shows where its pauses came from, and how much sound got lost on the way. If the voice
   stutters, look at the Wi-Fi of both phones, and at the [wake lock](#keep-it-running-on-android) on the server.

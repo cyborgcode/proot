@@ -31,6 +31,7 @@ BIG_EARS = HERE / "models/parakeet"  # understands more, but not everyone has th
 TMP = HERE / "tmp"  # what's said in a call passes through here
 shutil.rmtree(TMP, ignore_errors=True)
 TMP.mkdir(mode=0o700)
+GEMINI_SAMPLE = TMP / "gemini.wav"
 os.environ["TMPDIR"] = str(TMP)
 os.environ.setdefault("VOICE_CA", "/etc/ssl/certs/ca-certificates.crt")
 sys.path[:0] = [str(HERE / "lib"), str(HERE / "ringback")]
@@ -675,7 +676,8 @@ class Phone:
         """Starts a call in which Gemini talks. Returns when they pick up, or with what went wrong,
         and whether that was Gemini."""
         picked_up = asyncio.get_running_loop().create_future()
-        self.gemini = gemini.Conversation(self.settings["key"], self.settings["model"], opening, about, say=log)
+        self.gemini = gemini.Conversation(self.settings["key"], self.settings["model"], self.settings.get("voice", ""),
+                                          opening, about, say=log)
         self.calling = asyncio.create_task(self.with_gemini(self.gemini, picked_up))
         return await asyncio.shield(picked_up)
 
@@ -919,7 +921,8 @@ async def get_conversation() -> str:
 def state():
     return JSONResponse({"user": phone.user, "now": phone.now, "result": phone.result,
                          "gemini": {"on": phone.settings.get("on", False), "key": "key" in phone.settings,
-                                    "model": phone.settings.get("model", gemini.MODELS[0])},
+                                    "model": phone.settings.get("model", gemini.MODELS[0]),
+                                    "voice": phone.settings.get("voice", "")},
                          "pace": {k: round(sum(v) / len(v), 1) for k, v in phone.pace.items() if v},
                          "talking": phone.taken()}, headers={"Cache-Control": "no-store"})
 
@@ -957,6 +960,17 @@ async def set_account(request):
     return JSONResponse({"user": user})
 
 
+async def gemini_sample(settings):
+    """Has Gemini say something, and keeps that for the page."""
+    sound = await gemini.Conversation(settings["key"], settings["model"], settings.get("voice", ""),
+                                      SAMPLE.replace("Claude", "Gemini"), say=log).sample()
+    with wave.open(str(GEMINI_SAMPLE), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(gemini.SPEAKS)
+        w.writeframes(sound)
+
+
 @mcp.custom_route("/gemini", methods=["POST"])
 async def set_gemini(request):
     ask = await request.json()
@@ -972,15 +986,18 @@ async def set_gemini(request):
     if ask.get("model") in gemini.MODELS:
         new["model"] = ask["model"]
     new.setdefault("model", gemini.MODELS[0])
+    if "voice" in ask:
+        new["voice"] = " ".join(str(ask["voice"]).split())
+        if not re.fullmatch(r"[\w .-]{0,80}", new["voice"], re.ASCII):
+            return JSONResponse({"error": "That isn't the name of a voice."}, 400)
     if new["on"]:
         if not re.fullmatch(r"[\w.-]{10,300}", new.get("key", ""), re.ASCII):
             return JSONResponse({"error": "That isn't an API key." if key else "The API key is missing."}, 400)
-        test = gemini.Conversation(new["key"], new["model"], "", say=log)
-        try:
-            await test.open()
-        except gemini.Problem as e:
-            return JSONResponse({"error": str(e)}, 400)
-        await test.close()
+        if new != phone.settings | {"on": True} or not GEMINI_SAMPLE.exists():
+            try:  # the key, the model and the voice
+                await gemini_sample(new)
+            except gemini.Problem as e:
+                return JSONResponse({"error": str(e)}, 400)
     save(GEMINI, new)
     phone.settings = new
     return state()
@@ -990,6 +1007,13 @@ async def set_gemini(request):
 async def get_sample(request):
     if phone.taken():  # it would slow down the call
         return JSONResponse({"error": "There's a call right now. Try again after it."}, 409)
+    if phone.settings.get("on"):
+        try:
+            if not GEMINI_SAMPLE.exists():
+                await gemini_sample(phone.settings)
+        except gemini.Problem as e:
+            return JSONResponse({"error": str(e)}, 502)
+        return FileResponse(GEMINI_SAMPLE, media_type="audio/wav", headers={"Cache-Control": "no-store"})
     phone.touched = time.time()  # keeps the models for a while
     path = await asyncio.get_running_loop().run_in_executor(speech.pool, speech.sample)
     return FileResponse(path, media_type="audio/wav", headers={"Cache-Control": "no-store"})
