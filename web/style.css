@@ -5,17 +5,19 @@
   --ok: #57cf95; --bad: #ff7a7a; --warn: #f2bb5c;
   --vh: 100%; --vy: 0px;
   --top: env(safe-area-inset-top, 0px); --bottom: env(safe-area-inset-bottom, 0px);
+  --edge: var(--bg); /* what the page has at the top, set by tint in pwa.js. iPhones continue it behind the clock */
   color-scheme: dark;
 }
 * { box-sizing: border-box; margin: 0; -webkit-tap-highlight-color: transparent; }
 html { scroll-padding-top: var(--top); } /* only for shell.js to read */
-html, body { height: 100%; min-height: var(--vh); overflow: hidden; overscroll-behavior: none; background: #000; }
+html, body { height: 100%; min-height: var(--vh); overflow: hidden; overscroll-behavior: none; background: var(--edge); }
 body { color: var(--fg); font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-text-size-adjust: 100%; }
 [hidden] { display: none !important; }
 .i { width: 24px; height: 24px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .offscreen { position: fixed; top: -200px; }
 
-#os { position: fixed; left: 0; right: 0; top: 0; height: var(--vh); transform: translateY(var(--vy)); overflow: hidden; overflow: clip; background: var(--bg); display: flex; flex-direction: column; }
+#os { position: fixed; left: 0; right: 0; top: 0; height: var(--vh); transform: translateY(var(--vy)); overflow: hidden; overflow: clip; background: var(--edge); display: flex; flex-direction: column; }
+#edge { position: fixed; inset: 0 0 auto; height: 12px; z-index: 99; background: var(--edge); pointer-events: none; }
 
 /* ---------- controls ---------- */
 button, .button { font: inherit; font-weight: 550; color: var(--fg); background: var(--panel2); border: 0; border-radius: 11px; padding: 9px 15px; min-height: 40px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; cursor: pointer; touch-action: manipulation; text-decoration: none; user-select: none; -webkit-user-select: none; }
@@ -39,7 +41,7 @@ small { font-size: 13px; color: var(--dim); }
 .tile b.emoji { font-size: calc(var(--s) * .52); }
 
 /* ---------- home ---------- */
-#home { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; padding: calc(14px + var(--top)) 0 calc(12px + var(--bottom)); background: var(--paper); user-select: none; -webkit-user-select: none; }
+#home { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; padding: calc(14px + var(--top)) 0 max(12px, var(--bottom) - 16px); background: linear-gradient(var(--edge), transparent calc(var(--top) + 110px)), var(--paper); user-select: none; -webkit-user-select: none; }
 .in-app #home { display: none; }
 #home > * { margin-inline: max(14px, calc((100% - 900px) / 2)); }
 :root, [data-paper="dusk"] { --paper: radial-gradient(90% 60% at 85% 0%, #6b3f8c 0%, transparent 70%), radial-gradient(110% 60% at 10% 100%, #c2596055 0%, transparent 70%), radial-gradient(100% 80% at 0% 20%, #2a4a94 0%, transparent 65%), #171334; }
@@ -149,7 +151,7 @@ small { font-size: 13px; color: var(--dim); }
 .cover p { color: var(--dim); max-width: 38ch; }
 .cover .row { padding-top: 10px; }
 
-#nav { display: flex; align-items: center; gap: 4px; padding: 3px 8px calc(3px + var(--bottom)); background: var(--panel); border-top: 1px solid var(--line); }
+#nav { display: flex; align-items: center; gap: 4px; padding: 3px 8px max(3px, var(--bottom) - 12px); background: var(--panel); border-top: 1px solid var(--line); }
 #nav[hidden], .typing #nav { display: none !important; }
 #nav button { background: none; min-height: 44px; }
 #nav .key { width: 60px; padding: 0; color: var(--dim); }

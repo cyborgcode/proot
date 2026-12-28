@@ -148,5 +148,14 @@ const TINTS = { dusk: "#35285a", tide: "#1c5266", ember: "#48213a", moss: "#2546
 function tint() {
   const color = Shell.active ? "#0b0e16" : TINTS[document.documentElement.dataset.wallpaper] || TINTS.dusk;
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta.content !== color) meta.content = color;
+  if (meta.content === color && document.documentElement.style.getPropertyValue("--edge")) return;
+  meta.content = color;
+  document.documentElement.style.setProperty("--edge", color);
+  if (!navigator.standalone) return;
+  // iPhones colour the strip behind the clock like what's fixed at the top, but only
+  // look again when something appears or goes away there.
+  document.getElementById("edge")?.remove();
+  const strip = h("div", { id: "edge", "aria-hidden": "true" });
+  document.body.append(strip);
+  setTimeout(() => strip.remove(), 400);
 }

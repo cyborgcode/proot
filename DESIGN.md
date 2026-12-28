@@ -254,6 +254,10 @@ Plain JavaScript and CSS, without a framework and without a build step, built in
 - **It's an app.** On https, a [service worker](web/sw.js) stores the page and the files it names, so an installed phoned
   opens without waiting for the server. It never touches `/api`. Browsers don't allow this on plain http, where phoned
   works as before.
+- **The top on iPhones.** Since iOS 26, a page that runs under the clock (`black-translucent`) gets a dark blur there, and
+  nothing in the page turns it off. So phoned starts below the clock, and iOS continues the color of what's fixed at the
+  top: `--edge`, into which every wallpaper fades. It only looks for that color again when something appears there, so
+  a strip does for a moment. iOS reads the setting when the icon is added; older icons have to be added again.
 - **It keeps up.** The server tells every page which page it has now. If that's another one, the new files are fetched
   first and then the page reloads, but not while a form or a web app is open: then the home screen offers it. If the old
   page comes back all the same, the stored files are thrown away. After an app was edited, its open window
