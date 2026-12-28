@@ -1,12 +1,13 @@
 {
-  "name": "Ringback", "version": "6", "category": "Connect", "order": 107,
+  "name": "Ringback", "version": "7", "category": "Connect", "order": 107,
   "tagline": "Lets Claude call you and talk with you",
-  "about": "Your phone rings, you pick up, and Claude talks with you. It calls the free Linphone app over the internet, so it costs nothing. What you say is turned into text on this server.",
+  "about": "Your phone rings, you pick up, and Claude talks with you. It calls the free Linphone app over the internet, so it costs nothing. What you say is turned into text on this server. If you like, Gemini talks in Claude's place, with much shorter pauses.",
   "experimental": "It's new and has worked with a real account, but only few people have tried it, so tell us how it goes.",
   "notes": [
     "You need a free Linphone account, and the Linphone app on the phone that should ring.",
     "For Claude, get the app Online too. It gives Claude an address and a key of its own.",
-    "It understands and speaks English only.",
+    "Claude understands and speaks English only. Gemini speaks many languages.",
+    "For Gemini you need an API key of Google. Your voice then goes to Google.",
     "During a call, and for five minutes after, it uses about 1.1 GB of memory. With little memory it takes a smaller model, which mishears more.",
     "The installer compiles a part of it. That can take several minutes and gets the phone warm."
   ],

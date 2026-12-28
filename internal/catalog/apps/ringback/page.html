@@ -38,7 +38,14 @@ button:disabled { opacity: .6; cursor: default; }
 .good { background: #14352a; color: #b6f2d3; }
 #oops { position: fixed; left: 14px; right: 14px; bottom: calc(14px + env(safe-area-inset-bottom, 0px)); max-width: 480px; margin: auto; background: #ffd9d9; color: #5c1019; border-radius: 16px; padding: 11px 17px; font-weight: 550; }
 @media (prefers-reduced-motion: reduce) { .wait::before { animation-duration: 3s; } }
-textarea { width: 100%; min-height: 96px; resize: vertical; font: 16px/1.4 inherit; font-family: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 11px; padding: 10px 12px; }
+select { width: 100%; font: 16px/1.4 system-ui, sans-serif; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 11px; padding: 10px 12px; }
+.pick, #more { display: grid; gap: 10px; width: 100%; }
+#more { gap: 12px; }
+.pick label { display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; border: 1px solid var(--line); border-radius: 14px; cursor: pointer; }
+.pick label:has(:checked) { border-color: var(--accent); background: var(--panel2); }
+.pick input { width: 20px; height: 20px; margin: 1px 0 0; flex: none; accent-color: var(--solid); }
+.pick span { display: grid; gap: 2px; font-weight: 400; }
+.row { display: flex; flex-wrap: wrap; gap: 10px; }
 </style>
 <main hidden>
   <section id="signin">
@@ -64,14 +71,25 @@ textarea { width: 100%; min-height: 96px; resize: vertical; font: 16px/1.4 inher
     <p id="result" role="status"></p>
     <small id="pace" hidden></small>
     <button class="primary" id="try">Call me now</button>
-    <small>Pick up and say something. It repeats what it understood.</small>
+    <small id="how"></small>
   </section>
-  <section id="known">
-    <h1>Names and words</h1>
-    <p>Names of people, places and projects are hard to understand. Write down yours, your own first, one per line. Claude gets the list in every call.</p>
-    <form id="names">
-      <textarea name="names" rows="4" maxlength="2000" aria-label="Names and words, one per line" autocomplete="off" autocorrect="off" spellcheck="false"></textarea>
-      <button>Save</button>
+  <section id="talker">
+    <h1>Who talks with you</h1>
+    <form id="gemini">
+      <div class="pick" role="radiogroup" aria-label="Who talks with you">
+        <label><input type="radio" name="on" value=""><span><b>Claude</b><small>Private: what you say becomes text on this server. English only, with a pause before each answer.</small></span></label>
+        <label><input type="radio" name="on" value="1"><span><b>Gemini</b><small>Answers much faster, in many languages. Claude still starts the call, says what it's about, and reads what was said.</small></span></label>
+      </div>
+      <div id="more" hidden>
+        <p class="warn">Your voice goes to Google. With a free key, Google may use the calls to improve its products, and people may listen to them.</p>
+        <label>API key <input name="key" type="password" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+        <small>Make one in <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio</a>. It's stored on this server.</small>
+        <label>Model <select name="model">
+          <option value="gemini-4-live">Gemini 4 Live, good with a free key</option>
+          <option value="gemini-live-1">Gemini Live 1, newer, few free calls</option>
+        </select></label>
+      </div>
+      <div class="row"><button class="primary" id="keep">Save</button><button type="button" id="forget">Remove the key</button></div>
     </form>
   </section>
   <section id="voice">
@@ -92,7 +110,7 @@ textarea { width: 100%; min-height: 96px; resize: vertical; font: 16px/1.4 inher
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
-let typed = null; // names that aren't saved yet
+let picking = false; // something there isn't saved yet
 let changing = false, saving = false, timer;
 
 function oops(text) { $("oops").textContent = text; $("oops").hidden = !text; }
@@ -108,19 +126,27 @@ function draw(s) {
   const here = s.user && !changing;
   document.querySelector("main").hidden = false;
   $("signin").hidden = here;
-  for (const id of ["ready", "known", "voice", "claude", "other"]) $(id).hidden = !here;
+  for (const id of ["ready", "talker", "voice", "claude", "other"]) $(id).hidden = !here;
+  if (s.gemini.on) $("voice").hidden = true; // that's Claude's
+  $("how").textContent = s.gemini.on ? "Pick up and talk with Gemini. Say goodbye to end the call." : "Pick up and say something. It repeats what it understood.";
   $("who").textContent = "sip:" + s.user + "@sip.linphone.org";
   $("now").hidden = !s.now && !s.talking;
   const now = { Starting: "Starting", Ringing: "Ringing. The first time, it can take a moment.", Talking: "You're talking" }[s.now] || "There's a call right now";
   if ($("now").textContent !== now) $("now").textContent = now;
   $("try").disabled = $("change").disabled = !!s.now || s.talking;
-  if (typed === null) $("names").names.value = s.names.join("\n");
+  const f = $("gemini");
+  if (!picking) { f.on.value = s.gemini.on ? "1" : ""; f.model.value = s.gemini.model; f.key.value = ""; }
+  f.key.placeholder = s.gemini.key ? "Saved. Enter another one to change it." : "";
+  $("more").hidden = !f.on.value;
+  $("keep").hidden = !picking;
+  $("forget").hidden = !s.gemini.key || !f.on.value || picking;
+  $("forget").disabled = s.talking;
   $("result").hidden = !s.result || !!s.now;
-  const { hear, think, speak } = s.pace, sec = (n) => n.toFixed(1) + " s";
-  $("pace").hidden = !hear || s.talking;
-  if (hear) $("pace").textContent = "The pauses in the last call, on average: " + sec(hear) + " to understand you"
-    + (think ? ", " + sec(think) + " for Claude to think" : "") + (speak ? ", " + sec(speak) + " to prepare the voice" : "") + "."
-    + (s.pace.lost_claude === undefined ? "" : ` Lost on the way: ${s.pace.lost_claude}% of Claude's voice` + (s.pace.lost_you === undefined ? "." : ` and ${s.pace.lost_you}% of yours.`)
+  const { hear, think, speak, answer } = s.pace, sec = (n) => n.toFixed(1) + " s";
+  $("pace").hidden = !(hear || answer) || s.talking;
+  if (hear || answer) $("pace").textContent = (answer ? "In the last call, Gemini answered after " + sec(answer) + " on average" : "The pauses in the last call, on average: " + sec(hear) + " to understand you"
+    + (think ? ", " + sec(think) + " for Claude to think" : "") + (speak ? ", " + sec(speak) + " to prepare the voice" : "")) + "."
+    + (s.pace.lost_claude === undefined ? "" : ` Lost on the way: ${s.pace.lost_claude}% of ${answer ? "Gemini" : "Claude"}'s voice` + (s.pace.lost_you === undefined ? "." : ` and ${s.pace.lost_you}% of yours.`)
       + (Math.max(s.pace.lost_claude, s.pace.lost_you || 0) > 2 || Math.max(s.pace.uneven_claude || 0, s.pace.uneven_you || 0) > 30 ? " That's a weak connection, on the phone or on this server." : ""));
   if (s.result) { $("result").textContent = s.result.text; $("result").className = s.result.ok ? "good" : "warn"; }
 }
@@ -148,16 +174,23 @@ $("account").onsubmit = async (e) => {
   saving = button.disabled = false;
   poll();
 };
-$("names").names.oninput = (e) => { typed = e.target.value; $("names").querySelector("button").textContent = "Save"; };
-$("names").onsubmit = async (e) => {
-  e.preventDefault();
+$("gemini").oninput = () => { picking = true; poll(); };
+async function choose(body, button) {
+  button.disabled = true;
   try {
-    const s = await ask("names", { names: $("names").names.value });
-    typed = null;
+    const s = await ask("gemini", body);
+    picking = false;
+    oops("");
     draw(s);
-    $("names").querySelector("button").textContent = "Saved";
   } catch (err) { complain(err.message); }
+  button.disabled = false;
+}
+$("gemini").onsubmit = (e) => {
+  e.preventDefault();
+  const f = e.target;
+  choose({ on: !!f.on.value, key: f.key.value, model: f.model.value }, $("keep"));
 };
+$("forget").onclick = (e) => choose({ forget: true }, e.target);
 function complain(text) { saving = true; oops(text); setTimeout(() => { saving = false; }, 4000); }
 /* The voice. The first time takes a few seconds, because the model has to be loaded. */
 const player = new Audio();

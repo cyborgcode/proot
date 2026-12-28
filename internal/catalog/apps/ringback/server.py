@@ -26,7 +26,7 @@ from pathlib import Path
 
 HERE = Path(os.environ["APP_DIR"])
 ACCOUNT = HERE / "account.json"
-NAMES = HERE / "names"  # words that the models can't know, one per line
+GEMINI = HERE / "gemini.json"  # the key, and whether Gemini does the talking
 BIG_EARS = HERE / "models/parakeet"  # understands more, but not everyone has the memory for it
 TMP = HERE / "tmp"  # what's said in a call passes through here
 shutil.rmtree(TMP, ignore_errors=True)
@@ -35,6 +35,7 @@ os.environ["TMPDIR"] = str(TMP)
 os.environ.setdefault("VOICE_CA", "/etc/ssl/certs/ca-certificates.crt")
 sys.path[:0] = [str(HERE / "lib"), str(HERE / "ringback")]
 
+import gemini  # noqa: E402
 import numpy  # noqa: E402
 import sherpa_onnx  # noqa: E402
 import uvicorn  # noqa: E402
@@ -73,6 +74,14 @@ SAMPLE = "Hi, it's Claude. Your backup is done, and nothing needs your attention
 
 def log(text):
     print(time.strftime("%b %e %H:%M"), "", text, flush=True)
+
+
+def save(path, secret):
+    """Writes what only the owner may read."""
+    fresh = path.with_suffix(".new")
+    with open(os.open(fresh, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        json.dump(secret, f)
+    fresh.replace(path)
 
 
 class Endpoint(voice_agent.pj.Endpoint):
@@ -131,16 +140,6 @@ class Speech:
             os.PRIO_PROCESS, threading.get_native_id(), 10))
         self.aside = ThreadPoolExecutor(1)
         self.steps = 6  # more sound better and take longer
-        try:
-            self.names = NAMES.read_text().splitlines()
-        except OSError:
-            self.names = []
-
-    def learn(self, names):
-        """Takes names and words to listen for."""
-        NAMES.write_text("".join(name + "\n" for name in names))
-        with self.lock:
-            self.names, self.ears = names, None
 
     def load(self, turns=False):
         with self.lock:
@@ -152,21 +151,12 @@ class Speech:
                 self.turns = Turns()
             return self.turns if turns else (self.speaker, self.ears)
 
-    def parakeet(self):
-        more = {}
-        if self.names:
-            # Hints need word pieces with a score. The model's list begins with the common ones.
-            pieces = TMP / "pieces"
-            with open(BIG_EARS / "tokens.txt") as tokens, open(pieces, "w") as f:
-                for line in tokens:
-                    piece, place = line.rstrip("\n").rsplit(" ", 1)
-                    f.write(f"{piece}\t-{place}\n")
-            more = {"decoding_method": "modified_beam_search", "max_active_paths": 2, "hotwords_score": 1.5,
-                    "modeling_unit": "bpe", "bpe_vocab": str(pieces)}
+    @staticmethod
+    def parakeet():
         return sherpa_onnx.OfflineRecognizer.from_transducer(
             encoder=str(BIG_EARS / "encoder.int8.onnx"), decoder=str(BIG_EARS / "decoder.int8.onnx"),
             joiner=str(BIG_EARS / "joiner.int8.onnx"), tokens=str(BIG_EARS / "tokens.txt"),
-            num_threads=4, model_type="nemo_transducer", **more)
+            num_threads=4, model_type="nemo_transducer")
 
     @staticmethod
     def moonshine():
@@ -268,9 +258,8 @@ class Speech:
         if parts and BIG_EARS.exists():  # it understands more with everything around it
             parts = [(parts[0][0], parts[-1][1])]
         words = []
-        hints = "/".join(n for n in self.names if len(n) > 3) if BIG_EARS.exists() else ""  # short ones fit everywhere
         for start, end in parts:
-            stream = ears.create_stream(hotwords=hints) if hints else ears.create_stream()
+            stream = ears.create_stream()
             stream.accept_waveform(16000, sound[start:end])
             ears.decode_stream(stream)
             words.append(stream.result.text)
@@ -394,6 +383,32 @@ class Tape:
         voice_agent._rm(self.path)
 
 
+class Stream(voice_agent.pj.AudioMediaPort):
+    """Sound that comes from the phone or goes there as it's made, for Gemini.
+    The engine calls this every 20 ms, and an error in here would end everything."""
+
+    def __init__(self, name, rate):
+        super().__init__()
+        self.sound = bytearray()
+        form = voice_agent.pj.MediaFormatAudio()
+        form.init(voice_agent.pj.PJMEDIA_FORMAT_PCM, rate, 1, 20000, 16)
+        self.createPort(name, form)
+
+    def onFrameReceived(self, frame):
+        if frame.type == voice_agent.pj.PJMEDIA_FRAME_TYPE_AUDIO:
+            self.sound += bytes(frame.buf)
+
+    def onFrameRequested(self, frame):
+        part = self.take(frame.size)
+        frame.type = voice_agent.pj.PJMEDIA_FRAME_TYPE_AUDIO
+        frame.buf = voice_agent.pj.ByteVector(part.ljust(frame.size, b"\0"))
+
+    def take(self, most=None):
+        part = bytes(self.sound[:most])
+        del self.sound[:len(part)]
+        return part
+
+
 class Line(voice_agent.CallSession):
     """Ringback's call, which listens in its own way: from before its line is over
     until they are really done, by what is speech and not by what is loud."""
@@ -401,6 +416,31 @@ class Line(voice_agent.CallSession):
     tape = None
     answered = 0  # when Claude got their last answer
     players = ()  # those that are done, and when that was
+    quick = False  # nobody needs to know how loud it is there
+    streams = None  # from the phone and to it, for Gemini. They stay, since removing them is delicate
+
+    def _measure_rms(self, duration=0.6):
+        return 0.0 if self.quick else super()._measure_rms(duration)
+
+    def connect_streams(self):
+        self._reg()
+        if self.streams is None:
+            self.streams = Stream("ears", gemini.HEARS), Stream("mouth", gemini.SPEAKS)
+        ears, mouth = self.streams
+        ears.sound.clear()
+        mouth.sound.clear()
+        if self.connected and self.aud:
+            self.aud.startTransmit(ears)
+            mouth.startTransmit(self.aud)
+        return ears, mouth
+
+    def disconnect_streams(self):
+        self._reg()
+        for source, target in (self.aud, self.streams[0]), (self.streams[1], self.aud):
+            try:
+                source.stopTransmit(target)
+            except Exception:  # the call is over
+                pass
 
     def fresh_tape(self):
         if self.tape:
@@ -606,6 +646,10 @@ class Phone:
         self.now = ""     # what the page shows while it tries a call
         self.result = None
         self.user = ""
+        self.gemini = None  # the conversation, while Gemini is in a call
+        self.calling = None  # the task that this call is
+        self.ended = ""  # how Gemini's last call ended
+        self.settings = json.loads(GEMINI.read_text()) if GEMINI.exists() else {}
         if ACCOUNT.exists():
             account = json.loads(ACCOUNT.read_text())
             self.user = account["user"]
@@ -624,9 +668,53 @@ class Phone:
     def talking(self):
         return bool(self.line and self.line.connected)
 
+    def taken(self):
+        return self.busy > 0 or self.talking() or self.gemini is not None
+
+    async def let_gemini(self, opening, about=None):
+        """Starts a call in which Gemini talks. Returns when they pick up, or with what went wrong,
+        and whether that was Gemini."""
+        picked_up = asyncio.get_running_loop().create_future()
+        self.gemini = gemini.Conversation(self.settings["key"], self.settings["model"], opening, about, say=log)
+        self.calling = asyncio.create_task(self.with_gemini(self.gemini, picked_up))
+        return await asyncio.shield(picked_up)
+
+    async def with_gemini(self, talk, picked_up):
+        try:
+            await talk.open()  # so that it's there when they pick up
+            problem = await self.do(self.ring, talk.opening, False)
+            if problem:
+                picked_up.set_result((problem, False))
+                return
+            talk.log, talk.pace = self.line.log, self.pace["answer"]
+            ears, mouth = await self.do(self.line.connect_streams)
+            picked_up.set_result(("", False))
+            finder = voice_finder(silence=SHORTEST)
+
+            def speaking(sound):
+                finder.accept_waveform(numpy.frombuffer(sound, "<i2").astype(numpy.float32) / 32768)
+                while not finder.empty():
+                    finder.pop()
+                return finder.is_speech_detected()
+            self.ended = await talk.run(ears, mouth, lambda: self.line.disconnected, speaking)
+            await self.do(self.line.disconnect_streams)
+            await self.do(self.end)
+        except Exception as e:
+            problem = str(e) if isinstance(e, gemini.Problem) else f"Something went wrong: {e!r}"
+            log(f"Gemini: {problem}")
+            self.ended = f"Gemini stopped: {problem}"
+            if not picked_up.done():
+                picked_up.set_result((problem, True))
+            if self.talking():
+                await self.do(self.line.disconnect_streams)
+                await self.do(self.end, "Gemini doesn't answer anymore. Goodbye.")
+        finally:
+            await talk.close()
+            self.gemini = None
+
     # These run on the thread.
 
-    def ring(self, words):
+    def ring(self, words, prepare=True):
         """Calls, and returns what went wrong, if anything."""
         if not self.user:
             return "Nobody is signed in to Linphone on the server yet. Its owner can do that in phoned, in the app Ringback."
@@ -636,18 +724,22 @@ class Phone:
         if len(self.calls) >= PER_HOUR:
             return f"That was too many calls: more than {PER_HOUR} an hour aren't possible."
         self.calls.append(time.time())
-        speech.prepare(words)  # while it rings
-        self.pace = {"hear": [], "think": [], "speak": []}
+        self.ended = ""
+        if prepare:
+            speech.prepare(words)  # while it rings
+        self.pace = {"hear": [], "think": [], "speak": [], "answer": []}
         if self.line is None:
             line = Line()
             line.start_lib()
             self.line = line
         self.line.log, self.line.code, self.line.pace, self.line.answered = [], 0, self.pace, 0
+        self.line.quick = not prepare
         log("Calling")
         try:
             answered = self.line.place_call(answer_timeout=40)
         except voice_agent.pj.Error as e:  # it couldn't even begin to call
-            speech.drop(speech.parts(words))
+            if prepare:
+                speech.drop(speech.parts(words))
             log(f"Couldn't call: {e.reason}")
             return f"The server couldn't reach Linphone. Is it online? ({e.reason})"
         if answered:
@@ -655,7 +747,8 @@ class Phone:
             return ""
         code = self.line.code
         self.line.hangup()  # or it would go on ringing
-        speech.drop(speech.parts(words))
+        if prepare:
+            speech.drop(speech.parts(words))
         log(reason(code))
         return reason(code)
 
@@ -689,6 +782,19 @@ class Phone:
         return {"ok": False, "text": "You picked up, but it didn't hear anything. "
                 "May Linphone use the microphone? If you did hear the voice, try it again and speak right after it."}
 
+    async def try_gemini(self):
+        self.now = "Ringing"
+        problem, _ = await self.let_gemini("Hi, it's Gemini, calling from your server. What's on your mind?")
+        if problem:
+            return {"ok": False, "text": problem}
+        self.now = "Talking"
+        await asyncio.wait({self.calling})
+        if self.ended.startswith("Gemini stopped"):
+            return {"ok": False, "text": self.ended}
+        if any(e["who"] == "user" for e in self.line.log):
+            return {"ok": True, "text": "It works. Gemini heard you and answered."}
+        return {"ok": False, "text": "You picked up, but Gemini didn't hear anything. May Linphone use the microphone?"}
+
 
 phone = Phone()
 
@@ -699,7 +805,8 @@ mcp = FastMCP("ringback", stateless_http=True, log_level="WARNING", instructions
     "code or long numbers. The line stays silent while you think, so look things up before you call, and answer at once "
     "in a call: call converse with your first thought instead of planning. "
     "A program writes down what they say, and it mishears words. If one doesn't fit, think of what sounds like it, and "
-    "ask when it matters."),
+    "ask when it matters. "
+    "The owner can choose that Gemini does the talking. Then call_start says so, and what to do instead."),
     # The checks are for servers that a browser could reach.
     transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False))
 
@@ -720,23 +827,42 @@ def told(turn):
     return text
 
 
+def transcript():
+    lines = []
+    for e in phone.line.log if phone.line else []:
+        cut = f" (they didn't hear: {e['unsaid']})" if e.get("unsaid") else " (they interrupted)" if e.get("interrupted") else ""
+        lines.append({"claude": "You: ", "gemini": "Gemini: "}.get(e["who"], "They: ") + e["text"].strip() + cut)
+    return "\n".join(lines)
+
+
 NO_CALL = "There is no call. They hung up, or it hasn't started: call_start starts one."
 
 
 @mcp.tool()
-async def call_start(opening_line: str) -> str:
+async def call_start(opening_line: str, about: str = "") -> str:
     """Ring the owner's phone, say opening_line when they pick up, and return their answer.
 
     It rings for up to 40 seconds. Say who you are and why you're calling, in one or two short sentences.
     If they don't pick up, don't call again right away. Write to them instead.
+    about is for when the owner let Gemini do the talking, which knows nothing about you or your conversation:
+    write down everything it needs to know, and what it should find out.
     """
     def run():
         problem = phone.ring(opening_line)
-        if problem:
+        return f"No call. {problem}" if problem else told(phone.turn(opening_line))
+    if phone.gemini:
+        return "There already is a call, in which Gemini is talking. get_conversation returns what they say."
+    instead = ""
+    if phone.settings.get("on") and phone.user and not phone.taken():
+        problem, its_fault = await phone.let_gemini(opening_line, about)
+        if not problem:
+            return ("They picked up. Gemini is talking with them in your place, because the owner chose that. Call "
+                    "get_conversation now, and again until it says that the call is over. It waits for that, up to 45 "
+                    "seconds each time. With converse you can tell Gemini something.")
+        if not its_fault:
             return f"No call. {problem}"
-        names = f" Names and words they may use, which could be written wrong: {', '.join(speech.names)}." if speech.names else ""
-        return told(phone.turn(opening_line)) + names
-    return await phone.do(run)
+        instead = f"Gemini should have talked, but it doesn't work: {problem} So you're talking yourself, with converse. "
+    return instead + await phone.do(run)
 
 
 @mcp.tool()
@@ -755,6 +881,9 @@ async def converse(text: str, wait_for_answer: bool = True) -> str:
             return "Said. They are waiting for you to go on." + (
                 f" Before that, they said: “{turn['before']}”." if turn["before"] else "")
         return told(turn)
+    if phone.gemini:
+        phone.gemini.tell(f"Claude says: “{text}” Work it into the conversation.")
+        return "Gemini got that, and will tell them. Go on with get_conversation."
     return await phone.do(run)
 
 
@@ -766,24 +895,33 @@ async def call_end(closing_line: str = "") -> str:
             return NO_CALL
         phone.end(closing_line)
         return "The call is over."
+    if phone.gemini:
+        phone.gemini.leave(closing_line)
+        await asyncio.wait({phone.calling}, timeout=40)
+        return "The call is over."
     return await phone.do(run)
 
 
 @mcp.tool()
 async def get_conversation() -> str:
-    """What was said in the current or the last call, on both sides."""
-    lines = []
-    for e in phone.line.log if phone.line else []:
-        cut = f" (they didn't hear: {e['unsaid']})" if e.get("unsaid") else ""
-        lines.append(("You: " if e["who"] == "claude" else "They: ") + e["text"] + cut)
-    return "\n".join(lines) or "There was no call yet."
+    """What was said in the current or the last call, on both sides.
+
+    While Gemini is talking, this waits for the end of the call, up to 45 seconds.
+    """
+    if not phone.gemini:
+        return (f"The call is over. {phone.ended}\n" if phone.ended else "") + (transcript() or "There was no call yet.")
+    await asyncio.wait({phone.calling}, timeout=45)
+    if phone.gemini:
+        return "The call is still going on, so call this again. Until now:\n" + (transcript() or "Nobody has said anything.")
+    return f"The call is over. {phone.ended}\n" + (transcript() or "Nobody said anything.")
 
 
 def state():
     return JSONResponse({"user": phone.user, "now": phone.now, "result": phone.result,
-                         "names": speech.names,
+                         "gemini": {"on": phone.settings.get("on", False), "key": "key" in phone.settings,
+                                    "model": phone.settings.get("model", gemini.MODELS[0])},
                          "pace": {k: round(sum(v) / len(v), 1) for k, v in phone.pace.items() if v},
-                         "talking": phone.talking() or phone.busy > 0}, headers={"Cache-Control": "no-store"})
+                         "talking": phone.taken()}, headers={"Cache-Control": "no-store"})
 
 
 @mcp.custom_route("/", methods=["GET"])
@@ -805,16 +943,13 @@ async def set_account(request):
     # People may paste the whole address.
     user = re.sub(r"^sips?:|@sip\.linphone\.org$", "", str(ask.get("user", "")).strip())
     password = str(ask.get("password", ""))
-    if phone.busy or phone.talking():
+    if phone.taken():
         return JSONResponse({"error": "There's a call right now. Try again after it."}, 409)
     if user and (not re.fullmatch(r"[\w.+-]{1,64}", user, re.ASCII) or not password):
         return JSONResponse({"error": "That isn't a Linphone username, the part before @sip.linphone.org."
                              if password else "The password is missing."}, 400)
     if user:
-        fresh = ACCOUNT.with_suffix(".new")
-        with open(os.open(fresh, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-            json.dump({"user": user, "password": password}, f)
-        fresh.replace(ACCOUNT)
+        save(ACCOUNT, {"user": user, "password": password})
     else:
         ACCOUNT.unlink(missing_ok=True)
     # The engine takes its account at the start.
@@ -822,20 +957,38 @@ async def set_account(request):
     return JSONResponse({"user": user})
 
 
-@mcp.custom_route("/names", methods=["POST"])
-async def set_names(request):
-    if phone.busy or phone.talking():
+@mcp.custom_route("/gemini", methods=["POST"])
+async def set_gemini(request):
+    ask = await request.json()
+    if phone.taken():
         return JSONResponse({"error": "There's a call right now. Try again after it."}, 409)
-    names = re.split(r"[\n,]", str((await request.json()).get("names", "")))
-    # Other signs mean something to the model that listens.
-    names = [" ".join(re.sub(r"[^\w\s'’.-]", " ", name).split())[:40] for name in names]
-    speech.learn(list(dict.fromkeys(name for name in names if name))[:50])
+    if ask.get("forget"):
+        GEMINI.unlink(missing_ok=True)
+        phone.settings = {}
+        return state()
+    new = phone.settings | {"on": bool(ask.get("on"))}
+    if key := str(ask.get("key", "")).strip():
+        new["key"] = key
+    if ask.get("model") in gemini.MODELS:
+        new["model"] = ask["model"]
+    new.setdefault("model", gemini.MODELS[0])
+    if new["on"]:
+        if not re.fullmatch(r"[\w.-]{10,300}", new.get("key", ""), re.ASCII):
+            return JSONResponse({"error": "That isn't an API key." if key else "The API key is missing."}, 400)
+        test = gemini.Conversation(new["key"], new["model"], "", say=log)
+        try:
+            await test.open()
+        except gemini.Problem as e:
+            return JSONResponse({"error": str(e)}, 400)
+        await test.close()
+    save(GEMINI, new)
+    phone.settings = new
     return state()
 
 
 @mcp.custom_route("/sample", methods=["GET"])
 async def get_sample(request):
-    if phone.talking() or phone.busy:  # it would slow down the call
+    if phone.taken():  # it would slow down the call
         return JSONResponse({"error": "There's a call right now. Try again after it."}, 409)
     phone.touched = time.time()  # keeps the models for a while
     path = await asyncio.get_running_loop().run_in_executor(speech.pool, speech.sample)
@@ -846,12 +999,12 @@ async def get_sample(request):
 async def try_call(request):
     async def run():
         try:
-            phone.result = await phone.do(phone.try_out)
+            phone.result = await (phone.try_gemini() if phone.settings.get("on") else phone.do(phone.try_out))
         except Exception as e:
             log(f"The test failed: {e}")
             phone.result = {"ok": False, "text": f"Something went wrong: {e}"}
         phone.now = ""
-    if not phone.now:
+    if not phone.now and not phone.taken():
         phone.now, phone.result = "Starting", None
         phone.trying = asyncio.create_task(run())
     return state()
@@ -866,7 +1019,7 @@ async def main():
     async def tidy():
         while True:
             await asyncio.sleep(10)
-            if not phone.busy:
+            if not phone.busy and not phone.gemini:
                 # Not through do, which would count as a sign of life.
                 await asyncio.get_running_loop().run_in_executor(phone.thread, phone.tidy)
     tidying = asyncio.create_task(tidy())

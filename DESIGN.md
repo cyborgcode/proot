@@ -200,8 +200,13 @@ phone is slower than the computers it was made for:
   while the others are being made. Their words are being worked out while the app still waits whether they go on. How long
   it waits depends on the last word and on the melody, which a small model judges (Smart Turn): 0.6 seconds if both
   say that they are done, up to 2.6 after an "and". It works without that model too, only slower.
-- **Names.** No model knows the names around its owner. Those on the app's list get a bonus when words are weighed
-  against each other, which works for words like "Termux" and not for rare surnames. That's why Claude gets the list as well.
+- **Gemini** can talk in Claude's place, if the owner chose that and gave a key. Sound then streams between PJSIP and
+  Google's Live API ([`gemini.py`](internal/catalog/apps/ringback/gemini.py)), and none of the models here are loaded. It
+  connects before the phone rings. If that fails, Claude talks itself. Claude's `about` goes into Gemini's instructions,
+  and `get_conversation` waits for the end of the call, in steps of 45 seconds since longer requests would be cut off.
+  Gemini has one tool, to hang up. Google ends connections after some minutes, so the app connects again where the
+  conversation was. Old parts of long calls are dropped at 12,000 tokens, because every answer may count all of them
+  again, and the free plan allows 65,000 a minute. If Google rejects these finer settings, it goes on without them.
 - **Weak Wi-Fi.** The sound is marked as a call, takes 32 kbit/s, and carries spare data for small gaps. The models run at
   a lower priority than the sending.
 - **PJSIP** makes the calls, and has to be compiled. Leaving out sound cards, video and rare codecs makes that a matter
@@ -209,7 +214,7 @@ phone is slower than the computers it was made for:
 - **Linphone's certificate is checked.** Ringback skips that, and then anyone in between could listen in.
 - **Limits.** Ten calls an hour, and it hangs up when Claude hasn't said anything for two minutes.
 
-The Linphone password is in the app's folder, readable only by the owner, because every call needs it.
+The Linphone password and Gemini's key are in the app's folder, readable only by the owner, because calls need them.
 
 ## Updating
 

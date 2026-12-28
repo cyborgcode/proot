@@ -20,7 +20,7 @@ grep -q 'verifyServer = True; ' ringback/voice_agent.py || die "This isn't the R
 say "Installing what it needs to speak and understand"
 venv/bin/python -c '' 2>/dev/null || python3 -m venv --clear venv
 venv/bin/python -m pip install --disable-pip-version-check --no-input --only-binary :all: \
-	mcp==1.30.0 sherpa-onnx==1.13.8 'numpy>=2,<3'
+	mcp==1.30.0 sherpa-onnx==1.13.8 websockets==17.4 'numpy>=2,<3'
 # Without this one it only waits a little longer until it answers.
 venv/bin/python -m pip install --disable-pip-version-check --no-input --only-binary :all: 'onnxruntime>=1.20,<2' 'numpy>=2,<3' ||
 	echo "Going on without the part that notices early when you're done."
@@ -36,7 +36,7 @@ model() {
 }
 model voice "$models/tts-models/sherpa-onnx-supertonic-3-tts-int8-2026-05-11.tar.bz2" \
 	82fa96f91c4ef8abaae3a14a3f4153facf88bed821d1f7331cec2700f432c427
-rm -rf models/british voice robot # there were more voices once
+rm -rf models/british voice robot names # there were more voices once, and a list of names
 if [ "$(awk '/^MemTotal:/ { print int($2 / 1000) }' /proc/meminfo)" -ge 5000 ]; then
 	model parakeet "$models/asr-models/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming.tar.bz2" \
 		99f63605b3a85a54c250c0869670a687b7d6598a47bf2421515e1f839a76e150
