@@ -1,11 +1,8 @@
 # The engine is Ringback's, and the calls themselves are made by PJSIP, which
 # nobody offers ready-made for phones. Only the parts of it that calls need get
-# compiled. Speech comes from sherpa-onnx, with a voice of Supertonic 3,
-# Silero to notice when somebody speaks, Smart Turn (BSD) to notice when they
-# are done, and NVIDIA's Parakeet to understand it.
-# With little memory it's Moonshine, which mishears more.
+# compiled. Gemini listens and speaks, so nothing here has to.
 need_python
-need_pkg ca-certificates bzip2
+need_pkg ca-certificates
 
 say "Getting Ringback"
 fetch "https://github.com/mohitbadwal/ringback/archive/dfadf47ef5f106079cb11d48daaa4da39825e140.tar.gz" \
@@ -17,53 +14,13 @@ rm ringback.tgz
 sed -i 's/tls\.tlsConfig\.verifyServer = False/tls.tlsConfig.verifyServer = True; tls.tlsConfig.CaListFile = os.environ["VOICE_CA"]/' ringback/voice_agent.py
 grep -q 'verifyServer = True; ' ringback/voice_agent.py || die "This isn't the Ringback that was expected."
 
-say "Installing what it needs to speak and understand"
+say "Installing what it needs to talk to Claude and Gemini"
 venv/bin/python -c '' 2>/dev/null || python3 -m venv --clear venv
-venv/bin/python -m pip install --disable-pip-version-check --no-input --only-binary :all: \
-	mcp==1.30.0 sherpa-onnx==1.13.8 websockets==17.4 'numpy>=2,<3'
-# Without this one it only waits a little longer until it answers.
-venv/bin/python -m pip install --disable-pip-version-check --no-input --only-binary :all: 'onnxruntime>=1.20,<2' 'numpy>=2,<3' ||
-	echo "Going on without the part that notices early when you're done."
-models=https://github.com/k2-fsa/sherpa-onnx/releases/download
-# model NAME ADDRESS SHA256
-model() {
-	[ ! -f "models/$1/.done-$3" ] || return 0
-	fetch "$2" "$3" model.tar.bz2
-	rm -rf "models/$1" && mkdir -p "models/$1"
-	tar -xjf model.tar.bz2 -C "models/$1" --strip-components=1
-	rm model.tar.bz2
-	touch "models/$1/.done-$3"
-}
-model voice "$models/tts-models/sherpa-onnx-supertonic-3-tts-int8-2026-05-11.tar.bz2" \
-	82fa96f91c4ef8abaae3a14a3f4153facf88bed821d1f7331cec2700f432c427
-rm -rf models/british voice robot names # there were more voices once, and a list of names
-if [ "$(awk '/^MemTotal:/ { print int($2 / 1000) }' /proc/meminfo)" -ge 5000 ]; then
-	model parakeet "$models/asr-models/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming.tar.bz2" \
-		99f63605b3a85a54c250c0869670a687b7d6598a47bf2421515e1f839a76e150
-	rm -rf models/ears
-else
-	model ears "$models/asr-models/sherpa-onnx-moonshine-base-en-int8.tar.bz2" \
-		21870cecaa2e44e4e2bf63e02d1072bed183ccd10284871353bd9d24dad14e5e
-	rm -rf models/parakeet
-fi
-[ -f models/vad.onnx ] || fetch "$models/asr-models/silero_vad.onnx" \
-	9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6 models/vad.onnx
-if [ ! -f models/turns/.done-3.2 ]; then
-	# The model comes inside of Pipecat, of which nothing else is needed.
-	fetch "https://files.pythonhosted.org/packages/30/5b/65af97703819852bc90263a9e9461b037344afc896a74b4f532deef0d5ca/pipecat_ai-1.19.0-py3-none-any.whl" \
-		c64cb496400753d764db4695a5ca0fc5d3280d069112ae26d64286c1a9ca2d19 pipecat.zip
-	rm -rf models/turns && mkdir -p models/turns
-	venv/bin/python - <<'END'
-import zipfile
-with zipfile.ZipFile("pipecat.zip") as z:
-    for name, path in (("model.onnx", "pipecat/audio/turn/smart_turn/data/smart-turn-v3.2-cpu.onnx"),
-                       ("features.py", "pipecat/audio/turn/smart_turn/_whisper_features.py"),
-                       ("LICENSE", "pipecat_ai-1.19.0.dist-info/licenses/LICENSE")):
-        with open("models/turns/" + name, "wb") as f:
-            f.write(z.read(path))
-END
-	rm pipecat.zip
-	touch models/turns/.done-3.2
+venv/bin/python -m pip install --disable-pip-version-check --no-input --only-binary :all: mcp==1.30.0 websockets==17.4
+# Up to version 10, it also spoke and listened by itself, with a gigabyte of models.
+if [ -d models ]; then
+	rm -rf models robot names
+	venv/bin/python -m pip uninstall --disable-pip-version-check -y sherpa-onnx sherpa-onnx-core onnxruntime numpy
 fi
 
 # Compiled for one version of Python, and with what the system had then.
@@ -82,4 +39,4 @@ if [ "$(cat lib/version 2>/dev/null)" != "$pj" ] || ! PYTHONPATH=lib venv/bin/py
 	PYTHONPATH=lib venv/bin/python -c 'import pjsua2'
 	echo "$pj" >lib/version
 fi
-say "Done. Open Ringback to sign in to Linphone."
+say "Done. Open Ringback to set it up."

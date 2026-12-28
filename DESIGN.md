@@ -178,43 +178,27 @@ names of machines with https are in public lists, so this one is called `phoned`
 
 ### Ringback
 
-This store app lets Claude call its owner. [Ringback](https://github.com/mohitbadwal/ringback) has the engine for that: it
-rings, plays, records, and notices interruptions. The app keeps that part as it is and replaces what's around it, since a
-phone is slower than the computers it was made for:
+This store app lets Claude call its owner. Claude starts the call and says what it's about, and Gemini does the talking.
+[Ringback](https://github.com/mohitbadwal/ringback) has the engine for calls. The app keeps that part and replaces what's
+around it:
 
-- **Speech.** Ringback starts a program for every sentence and compiles another one for listening. Here both are models
-  in one ready-made package, sherpa-onnx, loaded while the phone rings and dropped five minutes after the call. They need
-  about 1.1 GB in between. The model that listens gets confused by silence, so a small one finds the speech first.
-- **Listening.** NVIDIA's Parakeet understands them. In a test with many accents, noise and quiet voices it got 3 to 5 % of
-  the words wrong; the smaller Moonshine got 8 to 15 %, and is only used on servers with less than 5 GB of memory. Ringback
-  decides by loudness who is speaking, begins to listen when its own line is over, and stops after 15 seconds. The app
-  replaces that part: it records without a gap, so early words and what's said while Claude thinks count too, tells speech
-  from noise with a model, and waits longer after a word like "and".
-- **Sound.** By itself PJSIP would talk over Speex, which is outdated, leave out quiet parts and cut everything above
-  8 kHz. The app puts Opus first and works at 48 kHz, because the crispness of a voice is up there. How many steps the
-  voice model takes for a sentence depends on how fast the server turned out to be.
-- **Voice.** There is one, the first of Supertonic 3. With fewer than six steps it hisses: at four, the sounds above 4 kHz
-  are 11 dB louder. So a slow server never goes below six. Abbreviations, units and addresses are written out before they
-  are spoken; "22°C" was "22 doksi" without that.
-- **Pauses.** Claude's answer is turned into sound sentence by sentence, a long first one in two parts, and the first plays
-  while the others are being made. Their words are being worked out while the app still waits whether they go on. How long
-  it waits depends on the last word and on the melody, which a small model judges (Smart Turn): 0.6 seconds if both
-  say that they are done, up to 2.6 after an "and". It works without that model too, only slower.
-- **Gemini** can talk in Claude's place, if the owner chose that and gave a key. Sound then streams between PJSIP and
-  Google's Live API ([`gemini.py`](internal/catalog/apps/ringback/gemini.py)), and none of the models here are loaded. It
-  connects before the phone rings. If that fails, Claude talks itself. Claude's `about` goes into Gemini's instructions,
-  and `get_conversation` waits for the end of the call, in steps of 45 seconds since longer requests would be cut off.
-  Gemini has one tool, to hang up. Google ends connections after some minutes, so the app connects again where the
-  conversation was. Old parts of long calls are dropped at 12,000 tokens, because every answer may count all of them
+- **Gemini.** Sound streams between PJSIP and Google's Live API ([`gemini.py`](internal/catalog/apps/ringback/gemini.py)).
+  The app connects before the phone rings, and doesn't call if that fails. Claude's `about` goes into Gemini's
+  instructions, and `get_conversation` waits for the end of the call, in steps of 45 seconds since longer requests would
+  be cut off. Gemini has one tool, to hang up. Google ends connections after some minutes, so the app connects again where
+  the conversation was. Old parts of long calls are dropped at 12,000 tokens, because every answer may count all of them
   again, and the free plan allows 65,000 a minute. If Google rejects these finer settings, it goes on without them.
-  The voices to choose from come from Google's list, which is asked for once a day. It has no recordings, so Gemini says
-  a sentence with every voice that's tapped, and the last 100 of these are kept.
-- **Weak Wi-Fi.** The sound is marked as a call, takes 32 kbit/s, and carries spare data for small gaps. The models run at
-  a lower priority than the sending.
+- **Voices.** They come from Google's list, which is asked for once a day. It has no recordings, so Gemini says a sentence
+  with every voice that's tapped, and the last 100 of these are kept.
+- **Claude used to talk itself**, up to version 10, with models that listened and spoke on this server. That took 1.1 GB,
+  English, and a long pause before every answer.
+- **Sound.** By itself PJSIP would talk over Speex, which is outdated, leave out quiet parts and cut everything above
+  8 kHz. The app puts Opus first and works at 48 kHz, because the crispness of a voice is up there.
+- **Weak Wi-Fi.** The sound is marked as a call, takes 32 kbit/s, and carries spare data for small gaps.
 - **PJSIP** makes the calls, and has to be compiled. Leaving out sound cards, video and rare codecs makes that a matter
   of minutes. The file that connects it to Python isn't optimized, because that takes most of the time and gains nothing.
 - **Linphone's certificate is checked.** Ringback skips that, and then anyone in between could listen in.
-- **Limits.** Ten calls an hour, and it hangs up when Claude hasn't said anything for two minutes.
+- **Limits.** Ten calls an hour, each up to an hour, and it hangs up when nobody has said anything for 90 seconds.
 
 The Linphone password and Gemini's key are in the app's folder, readable only by the owner, because calls need them.
 
@@ -228,6 +212,10 @@ Then phoned doesn't stop and start: its process runs the new program from the be
 number, its terminal and its options. Whatever started it, be it a shell, Termux:Boot or systemd, sees nothing happen,
 and nothing outside phoned is needed to bring it back. The apps belong to tmux and don't notice either. Only Online is
 restarted as well after an update, because it's a part of phoned.
+
+The store is a part of phoned too, so new versions of apps arrive with an update, and are installed right after it. That
+only happens then, when somebody asked for an update and the server is online: an app that's being updated is gone for
+that time, and stays so if its installer fails.
 
 Under proot this works only from the main thread. From any other, proot loses track of the process, so `main.go` keeps
 the main thread for it.

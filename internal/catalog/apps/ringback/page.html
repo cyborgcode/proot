@@ -41,10 +41,6 @@ button:disabled { opacity: .6; cursor: default; }
 .line { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; }
 .line > :first-child { min-width: 0; }
 .quiet { background: none; color: var(--accent); padding: 0 4px; margin: -8px -4px; }
-.tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; width: 100%; padding: 4px; background: var(--bg); border-radius: 14px; }
-.tabs button { background: none; color: var(--dim); }
-.tabs [aria-pressed=true] { background: var(--panel2); color: var(--fg); }
-#gemini { display: grid; gap: 12px; width: 100%; }
 #library { display: grid; gap: 8px; width: 100%; }
 #library .field select { flex: 1; min-width: 0; }
 #voices { height: 312px; overflow-y: auto; overscroll-behavior: contain; background: var(--bg); border-radius: 14px; padding: 4px; }
@@ -83,39 +79,34 @@ select { font: 15px system-ui, sans-serif; color: var(--fg); background: var(--p
     <button class="primary" id="try">Call me now</button>
     <p class="wait" id="now" role="status"></p>
     <p id="result" role="status"></p>
-    <small id="how"></small>
+    <small id="how">Pick up and talk. Say goodbye to end the call.</small>
     <small id="pace" hidden></small>
   </section>
   <section id="talker">
-    <h1>Who talks with you</h1>
-    <div class="tabs"><button id="claude">Claude</button><button id="google">Gemini</button></div>
-    <small id="what"></small>
-    <button id="play">Play the voice</button>
-    <div id="gemini" hidden>
-      <form class="field" id="key">
-        <input name="key" type="password" required placeholder="API key" aria-label="API key" autocomplete="off" autocapitalize="none" spellcheck="false">
-        <button class="primary">Save</button>
-      </form>
-      <small id="where">Make a key in <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio</a>. It's stored on this server.</small>
-      <div id="library">
-        <input id="search" type="search" maxlength="100" placeholder="Search voices" aria-label="Search voices" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="search">
-        <div class="field" id="filters"><select id="language" aria-label="Language"></select><select id="gender" aria-label="Gender"></select></div>
-        <div id="voices" role="group" aria-label="Voice"></div>
-        <small id="count" role="status"></small>
-      </div>
-      <div class="line" id="rest">
-        <select id="model" aria-label="Model"><option value="gemini-4-live">Gemini 4 Live</option><option value="gemini-live-1">Gemini Live 1</option></select>
-        <button class="quiet" id="forget">Remove the key</button>
-      </div>
+    <form class="field" id="key">
+      <input name="key" type="password" required placeholder="Gemini API key" aria-label="Gemini API key" autocomplete="off" autocapitalize="none" spellcheck="false">
+      <button class="primary">Save</button>
+    </form>
+    <small id="where">Gemini talks with you in the calls, and needs a key for that. Make one for free in <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio</a>. It's stored on this server.</small>
+    <div id="library">
+      <input id="search" type="search" maxlength="100" placeholder="Search voices" aria-label="Search voices" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="search">
+      <div class="field" id="filters"><select id="language" aria-label="Language"></select><select id="gender" aria-label="Gender"></select></div>
+      <div id="voices" role="group" aria-label="Voice"></div>
+      <small id="count" role="status"></small>
     </div>
+    <div class="line" id="rest">
+      <select id="model" aria-label="Model"><option value="gemini-4-live">Gemini 4 Live</option><option value="gemini-live-1">Gemini Live 1</option></select>
+      <button class="quiet" id="forget">Remove the key</button>
+    </div>
+    <small>Your voice goes to Google. With a free key, Google may use the calls to improve its products, and people may listen to them.</small>
   </section>
-  <small id="online">So that Claude can call you, open the app Online and tap “Let Claude call me”.</small>
+  <small id="online">So that Claude can start calls, open the app Online and tap “Let Claude call me”.</small>
 </main>
 <p id="oops" role="alert" hidden></p>
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
-let wanted = ""; // what was tapped and isn't saved yet: "gemini", or "voice:Kore"
+let wanted = null; // the voice that was tapped and isn't saved yet
 /* What there is to choose from if Google's list can't be loaded. */
 const Few = { Puck: "upbeat", Charon: "informative", Kore: "firm", Fenrir: "excitable", Aoede: "breezy", Leda: "youthful", Orus: "firm", Zephyr: "bright" };
 let chosen = "", resting = false; // the voice, and whether there's a call
@@ -141,30 +132,21 @@ function draw(s) {
   const now = { Starting: "Starting", Ringing: "Ringing. The first time, it can take a moment.", Talking: "You're talking" }[s.now] || "There's a call right now";
   if ($("now").textContent !== now) $("now").textContent = now;
   $("try").disabled = $("change").disabled = !!s.now || s.talking;
-  hasKey = s.gemini.key;
-  const g = s.gemini, google = g.on || wanted === "gemini";
-  $("how").textContent = g.on ? "Pick up and talk with Gemini. Say goodbye to end the call." : "Pick up and say something. It repeats what it understood.";
-  $("claude").setAttribute("aria-pressed", !google);
-  $("google").setAttribute("aria-pressed", google);
-  $("what").textContent = google ? "Answers fast, in many languages. Your voice goes to Google. With a free key, Google may use the calls to improve its products, and people may listen to them."
-    : "Private: what you say becomes text on this server. English only, with a pause before each answer.";
-  $("play").hidden = google;
-  $("gemini").hidden = !google;
-  $("key").hidden = $("where").hidden = g.on;
-  for (const id of ["library", "rest"]) $(id).hidden = !g.on;
-  if (g.on) library(g);
-  chosen = wanted.startsWith("voice:") ? wanted.slice(6) : g.voice;
+  $("try").hidden = $("how").hidden = !s.key;
+  $("key").hidden = $("where").hidden = s.key;
+  for (const id of ["library", "rest"]) $(id).hidden = !s.key;
+  if (s.key) library(s.voice);
+  chosen = wanted ?? s.voice;
   resting = s.talking;
   shown();
-  if (document.activeElement !== $("model")) $("model").value = g.model;
+  if (document.activeElement !== $("model")) $("model").value = s.model;
   for (const b of document.querySelectorAll("#talker button, #model")) b.disabled = s.talking;
   $("result").hidden = !s.result || !!s.now;
-  const { hear, think, speak, answer } = s.pace, sec = (n) => n.toFixed(1) + " s";
-  $("pace").hidden = !(hear || answer) || s.talking;
-  if (hear || answer) $("pace").textContent = (answer ? "In the last call, Gemini answered after " + sec(answer) + " on average" : "The pauses in the last call, on average: " + sec(hear) + " to understand you"
-    + (think ? ", " + sec(think) + " for Claude to think" : "") + (speak ? ", " + sec(speak) + " to prepare the voice" : "")) + "."
-    + (s.pace.lost_claude === undefined ? "" : ` Lost on the way: ${s.pace.lost_claude}% of ${answer ? "Gemini" : "Claude"}'s voice` + (s.pace.lost_you === undefined ? "." : ` and ${s.pace.lost_you}% of yours.`)
-      + (Math.max(s.pace.lost_claude, s.pace.lost_you || 0) > 2 || Math.max(s.pace.uneven_claude || 0, s.pace.uneven_you || 0) > 30 ? " That's a weak connection, on the phone or on this server." : ""));
+  const { answer } = s.pace, sec = (n) => n.toFixed(1) + " s";
+  $("pace").hidden = !answer || s.talking;
+  if (answer) $("pace").textContent = "In the last call, Gemini answered after " + sec(answer) + " on average."
+    + (s.pace.lost_gemini === undefined ? "" : ` Lost on the way: ${s.pace.lost_gemini}% of Gemini's voice` + (s.pace.lost_you === undefined ? "." : ` and ${s.pace.lost_you}% of yours.`)
+      + (Math.max(s.pace.lost_gemini, s.pace.lost_you || 0) > 2 || Math.max(s.pace.uneven_gemini || 0, s.pace.uneven_you || 0) > 30 ? " That's a weak connection, on the phone or on this server." : ""));
   if (s.result) { $("result").textContent = s.result.text; $("result").className = s.result.ok ? "good" : "warn"; }
 }
 
@@ -194,7 +176,7 @@ $("account").onsubmit = async (e) => {
 /* Google's voices. There are more than 2,000, so the list grows while it's scrolled. */
 let all = null, fits = [];
 const speech = (code) => { try { return new Intl.DisplayNames("en", { type: "language" }).of(code.split("-")[0]); } catch { return code; } };
-async function library(g) {
+async function library(voice) {
   if (all) return;
   all = [];
   $("filters").hidden = true;
@@ -206,8 +188,8 @@ async function library(g) {
     found = Object.entries(Few).map(([id, kind]) => ({ id, name: id, kind, language: "", gender: "", accent: "", use: "", about: "" }));
   }
   const first = { id: "", name: "Default", about: "Google chooses", language: "", gender: "" };
-  const mine = found.find((v) => v.id === g.voice) || { id: g.voice, name: g.voice, about: "Your voice", language: "", gender: "" };
-  all = [...(g.voice ? [mine] : []), first, ...found.filter((v) => v.id !== g.voice)];
+  const mine = found.find((v) => v.id === voice) || { id: voice, name: voice, about: "Your voice", language: "", gender: "" };
+  all = [...(voice ? [mine] : []), first, ...found.filter((v) => v.id !== voice)];
   for (const v of all) {
     v.spoken = v.language && speech(v.language);
     const kind = [v.accent || v.spoken, v.kind].filter(Boolean).join(" · ");
@@ -257,62 +239,50 @@ async function set(body) {
 }
 /* One tap plays a voice and takes it. Phones only allow sound right after a tap, so it can't wait until it's saved. */
 async function pick(name) {
-  const it = "voice:" + name;
-  if (playing === it) return stop();
-  listen(it, "sample?voice=" + encodeURIComponent(name));
-  wanted = it;
-  chosen = name;
+  if (playing === name) return stop();
+  listen(name);
+  wanted = chosen = name;
   shown();
   poll();
   const fine = await set({ voice: name });
-  if (wanted === it) wanted = "";
-  if (!fine && playing === it) stop();
+  if (wanted === name) wanted = null;
+  if (!fine && playing === name) stop();
   poll();
-  return fine;
 }
-$("claude").onclick = async () => { wanted = ""; stop(); await set({ on: false }); poll(); };
-$("google").onclick = async () => {
-  stop();
-  wanted = "gemini";
-  await poll();
-  if (hasKey) { await set({ on: true }); wanted = ""; poll(); } else $("key").key.focus();
-};
 $("key").onsubmit = async (e) => {
   e.preventDefault();
   const button = e.target.querySelector("button");
   button.disabled = true;
   button.textContent = "Checking";
-  if (await set({ on: true, key: e.target.key.value })) { e.target.reset(); wanted = ""; }
+  if (await set({ key: e.target.key.value })) e.target.reset();
   button.textContent = "Save";
   button.disabled = false;
   poll();
 };
 $("model").onchange = async (e) => { stop(); e.target.blur(); const value = e.target.value; await set({ model: value }); poll(); };
-$("forget").onclick = async () => { stop(); wanted = "gemini"; all = null; await set({ forget: true }); poll(); };
+$("forget").onclick = async () => { stop(); all = null; await set({ forget: true }); poll(); };
 function complain(text) { saving = true; oops(text); setTimeout(() => { saving = false; }, 4000); }
 /* The voices. The first time can take a few seconds. */
 const player = new Audio();
-let playing = "", sounding = false, hasKey = false;
+let playing = null, sounding = false; // which voice, and whether it can be heard already
 function shown() {
-  $("play").textContent = playing === "claude" ? (sounding ? "Stop" : "Loading") : "Play the voice";
   for (const b of $("voices").querySelectorAll("button")) {
-    b.className = playing === "voice:" + b.dataset.voice ? (sounding ? "on" : "loading") : "";
+    b.className = playing === b.dataset.voice ? (sounding ? "on" : "loading") : "";
     b.setAttribute("aria-pressed", b.dataset.voice === chosen);
     b.disabled = resting;
   }
 }
-function stop() { player.pause(); playing = ""; sounding = false; shown(); }
-function listen(what, from) {
-  playing = what;
+function stop() { player.pause(); playing = null; sounding = false; shown(); }
+function listen(voice) {
+  playing = voice;
   sounding = false;
   shown();
-  player.src = from;
+  player.src = "sample?voice=" + encodeURIComponent(voice);
   player.play().catch(() => {});
 }
-player.onplaying = () => { if (playing) { sounding = true; shown(); } };
+player.onplaying = () => { if (playing !== null) { sounding = true; shown(); } };
 player.onended = stop;
-player.onerror = () => { if (playing === "claude") complain("The voice can't be played right now. Is there a call?"); if (playing) stop(); };
-$("play").onclick = () => (playing === "claude" ? stop() : listen("claude", "sample"));
+player.onerror = () => { if (playing !== null) stop(); };
 $("try").onclick = async () => { try { draw(await ask("try", {})); } catch (e) { oops(e.message); } poll(); };
 $("change").onclick = () => { changing = true; poll(); };
 $("back").onclick = () => { changing = false; poll(); };

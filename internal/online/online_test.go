@@ -112,11 +112,13 @@ func calls(t *testing.T) (install, stop func()) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	user := "" // the first to look finds nobody signed in
+	states := []m{{"user": ""}, {"user": "me", "key": false}, {"user": "me", "key": true}, {"user": "me"}} // what those who look find
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/state" {
-			json.NewEncoder(w).Encode(m{"user": user})
-			user = "me"
+			json.NewEncoder(w).Encode(states[0])
+			if len(states) > 1 {
+				states = states[1:]
+			}
 			return
 		}
 		b, _ := io.ReadAll(r.Body)
@@ -186,8 +188,13 @@ func TestDoorForCalls(t *testing.T) {
 	if err := checkRingback(t.Context()); err != errSignedOut {
 		t.Errorf("before signing in: %v", err)
 	}
-	if err := checkRingback(t.Context()); err != nil {
-		t.Errorf("ready: %v", err)
+	if err := checkRingback(t.Context()); err != errNoKey {
+		t.Errorf("without a key for Gemini: %v", err)
+	}
+	for _, which := range []string{"ready", "an older one"} {
+		if err := checkRingback(t.Context()); err != nil {
+			t.Errorf("%s: %v", which, err)
+		}
 	}
 	stop()
 	if s := ring(); !strings.Contains(s, "isn't running") {

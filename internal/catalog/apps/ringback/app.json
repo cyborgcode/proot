@@ -1,18 +1,16 @@
 {
-  "name": "Ringback", "version": "10", "category": "Connect", "order": 107,
-  "tagline": "Lets Claude call you and talk with you",
-  "about": "Your phone rings, you pick up, and Claude talks with you. It calls the free Linphone app over the internet, so it costs nothing. What you say is turned into text on this server. If you like, Gemini talks in Claude's place, with much shorter pauses.",
-  "experimental": "It's new and has worked with a real account, but only few people have tried it, so tell us how it goes.",
+  "name": "Ringback", "version": "11", "category": "Connect", "order": 107,
+  "tagline": "Claude rings your phone, and Gemini talks with you",
+  "about": "Claude rings your phone when you ask it to, or when something is urgent. You pick up and talk with Gemini, which answers fast and in many languages, in a voice that you choose. Afterwards Claude reads what was said. It calls the free Linphone app over the internet.",
+  "experimental": "It's new, and only few people have tried it, so tell us how it goes.",
   "notes": [
     "You need a free Linphone account, and the Linphone app on the phone that should ring.",
+    "You need an API key of Google for Gemini, which you can make for free. Your voice goes to Google.",
     "For Claude, get the app Online too. It gives Claude an address and a key of its own.",
-    "Claude understands and speaks English only. Gemini speaks many languages.",
-    "For Gemini you need an API key of Google. Your voice then goes to Google.",
-    "During a call, and for five minutes after, it uses about 1.1 GB of memory. With little memory it takes a smaller model, which mishears more.",
     "The installer compiles a part of it. That can take several minutes and gets the phone warm."
   ],
-  "size": "1.1 GB, and 400 MB for the compiler if it's missing", "homepage": "https://github.com/mohitbadwal/ringback",
-  "keeps": "Your Linphone account stays, only this server forgets it.",
+  "size": "60 MB, and 400 MB for the compiler if it's missing", "homepage": "https://github.com/mohitbadwal/ringback",
+  "keeps": "Your Linphone account and your Gemini key stay, only this server forgets it.",
   "icon": "phone", "color": "#1f8f5a", "kind": "web", "web": "unix:$APP_SOCK", "autorestart": "on-crash",
   "cmd": "exec \"$APP_DIR/venv/bin/python\" \"$APP_DIR/server.py\""
 }

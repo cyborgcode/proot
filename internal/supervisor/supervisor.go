@@ -9,7 +9,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
@@ -72,6 +74,9 @@ type Supervisor struct {
 	// if known. New windows start out that wide: when a window gets narrower
 	// later, its long lines wrap and tmux moves the first ones out of sight.
 	Columns atomic.Int32
+
+	// LookAgain is how often UpdateApps looks whether a terminal was closed.
+	LookAgain time.Duration
 }
 
 func New() (*Supervisor, error) {
@@ -79,7 +84,7 @@ func New() (*Supervisor, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Supervisor{Store: state.NewStore(), exe: exe, sampler: procstat.NewSampler()}, nil
+	return &Supervisor{Store: state.NewStore(), exe: exe, sampler: procstat.NewSampler(), LookAgain: 20 * time.Second}, nil
 }
 
 // lock makes requests for one app take effect one after the other, so the
@@ -339,6 +344,68 @@ func (s *Supervisor) Install(catalogID string) (string, error) {
 		return "", err
 	}
 	return id, s.launch(app, live, "--install")
+}
+
+// UpdateApps updates every app of which the store has a newer version, one
+// after the other, and starts those again that were running. An open terminal
+// program is somebody's work, so it's updated when it was closed. Installers
+// that may ask something are left to the owner. It returns when all is done.
+func (s *Supervisor) UpdateApps() {
+	asks := os.Geteuid() != 0 && exec.Command("sudo", "-n", "true").Run() != nil // for the password
+	tried := map[string]bool{}
+	for {
+		views, err := s.Views()
+		if err != nil {
+			log.Print("updating the apps: ", err)
+			return
+		}
+		later := false
+		for _, v := range views {
+			e, _ := catalog.Get(v.Catalog)
+			if !v.Update || tried[v.ID] || asks || e.Interactive {
+				continue
+			}
+			_, live, err := s.Get(v.ID) // the others may have taken a while
+			if err != nil {
+				continue
+			}
+			if v.Kind == state.KindTerminal && live.Child {
+				later = true
+				continue
+			}
+			tried[v.ID] = true
+			if err := s.updateApp(v, live.Child); err != nil {
+				log.Printf("updating %s: %v", v.Name, err)
+			}
+		}
+		if !later {
+			return
+		}
+		time.Sleep(s.LookAgain)
+	}
+}
+
+func (s *Supervisor) updateApp(v AppView, running bool) error {
+	if _, err := s.Install(v.Catalog); err != nil {
+		return err
+	}
+	for {
+		app, live, err := s.Get(v.ID)
+		if err != nil {
+			return err // removed meanwhile
+		}
+		if live.Status == state.StatusInstalling {
+			time.Sleep(300 * time.Millisecond)
+			continue
+		}
+		if !app.Installed() {
+			return errors.New("the installer failed")
+		}
+		if running {
+			return s.Start(v.ID)
+		}
+		return nil
+	}
 }
 
 // follow gives an app the definition the store has now, because a new

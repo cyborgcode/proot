@@ -274,7 +274,7 @@ Views.settings = (win) => {
     const { busy, latest, newer, percent, error } = soft, v = S.host.version || "?";
     news.textContent = busy === "downloading" ? `Getting version ${latest}: ${percent}%` : busy ? "Restarting"
       : asking ? `Version ${v}. Looking for a newer one.` : error ? sentence(error)
-      : newer ? `Version ${latest} is here. You have ${v}.` : latest ? `Version ${v} is the newest.` : `Version ${v}`;
+      : newer ? `Version ${latest} is here. You have ${v}. Your apps get their updates with it.` : latest ? `Version ${v} is the newest.` : `Version ${v}`;
     newsButton.textContent = newer ? (error ? "Try again" : "Update") : "Check";
     newsButton.className = newer ? "primary" : "";
     newsButton.onclick = newer ? update : () => check(true);

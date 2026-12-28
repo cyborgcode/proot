@@ -165,7 +165,7 @@ func (s *Server) execOnMain(exe string, args, env []string) error {
 
 // afterStart does what's due once the server answers: starting apps after a
 // boot, or, if phoned took over from another version, restarting the apps
-// that are a part of it.
+// that are a part of it and updating those that this version has newer ones of.
 func (s *Server) afterStart(before string) {
 	var err error
 	switch before {
@@ -174,6 +174,7 @@ func (s *Server) afterStart(before string) {
 	case s.opt.Version:
 	default:
 		err = s.sup.RestartOwn()
+		go s.sup.UpdateApps()
 	}
 	if err != nil {
 		log.Print("starting apps: ", err)

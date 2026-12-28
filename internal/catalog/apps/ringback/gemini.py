@@ -1,6 +1,7 @@
 """Phone calls with Gemini, over Google's Live API: sound goes there as it
 comes from the phone, and an answer comes back as sound. Knows nothing about
 phones, only where to get sound and where to put it."""
+import array
 import asyncio
 import base64
 import json
@@ -100,6 +101,11 @@ def library(key):
     return found
 
 
+def loudness(sound):
+    samples = array.array("h", sound)
+    return (sum(x * x for x in samples) / len(samples)) ** 0.5
+
+
 class Conversation:
     """One call. open connects, run talks until it's over."""
 
@@ -194,20 +200,21 @@ class Conversation:
         self.leave_by = self.leave_by or time.time() + 15
         self.tell((f"Say this now: “{words}”" if words else "Say a short goodbye now.") + " Then use hang_up.")
 
-    async def run(self, ears, mouth, gone, speaking):
+    async def run(self, ears, mouth, gone):
         """Talks until the call is over, and returns how it ended. ears.take() is what
-        they said since the last time, mouth.sound is what will be played, gone()
-        tells whether they hung up, and speaking(sound) whether that's speech."""
+        they said since the last time, mouth.sound is what will be played, and
+        gone() tells whether they hung up."""
         self.mouth = mouth
         self.lively = time.time()
         self.notes.insert(0, f"[They picked up. Begin with: “{self.opening}”]")
         listening = asyncio.create_task(self.listen())
         try:
-            return await self.talk(ears, gone, speaking, listening)
+            return await self.talk(ears, gone, listening)
         finally:
             listening.cancel()
 
-    async def talk(self, ears, gone, speaking, listening):
+    async def talk(self, ears, gone, listening):
+        noise = 100.0  # how loud it is there while nobody speaks
         began = empty = time.time()
         while True:
             await asyncio.sleep(0.04)
@@ -234,8 +241,10 @@ class Conversation:
                     self.notes.pop(0)
                 sound = ears.take()
                 if sound:
-                    if speaking(sound):
+                    level = loudness(sound)
+                    if level > max(300, noise * 3):
                         self.lively = self.paused = now
+                    noise = min(level, noise * 1.002 + 0.1)  # steady noise stops counting after a while
                     await self.ws.send(json.dumps({"realtimeInput": {"audio": {
                         "mimeType": f"audio/pcm;rate={HEARS}", "data": base64.b64encode(sound).decode()}}}))
             except ConnectionClosed:

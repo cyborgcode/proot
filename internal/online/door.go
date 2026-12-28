@@ -117,12 +117,18 @@ func checkRingback(ctx context.Context) error {
 		return err
 	}
 	defer res.Body.Close()
-	var state struct{ User string }
+	var state struct {
+		User string
+		Key  *bool // for Gemini. Older ones don't say, and work without
+	}
 	if json.NewDecoder(res.Body).Decode(&state) != nil {
 		return errStopped
 	}
 	if state.User == "" {
 		return errSignedOut
+	}
+	if state.Key != nil && !*state.Key {
+		return errNoKey
 	}
 	return nil
 }
@@ -138,6 +144,7 @@ var (
 	errMissing   = errors.New("missing")
 	errSignedOut = errors.New("signedout")
 	errStopped   = errors.New("stopped")
+	errNoKey     = errors.New("nokey")
 )
 
 func findBeeper() (b beeper, err error) {

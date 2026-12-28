@@ -90,3 +90,51 @@ func TestTakeOver(t *testing.T) {
 		t.Error("touched other apps")
 	}
 }
+
+// The store's apps are updated together with phoned, and run again if they did.
+func TestUpdateApps(t *testing.T) {
+	p := start(t)
+	p.s.sup.LookAgain = 50 * time.Millisecond
+	kinds := map[string]string{"runs": `"kind": "service"`, "rests": `"kind": "service"`, "open": `"kind": "terminal"`,
+		"asks": `"kind": "service", "interactive": true`, "breaks": `"kind": "service"`}
+	write := func(id, version, script string) {
+		dir := config.StoreDir() + "/" + id
+		os.MkdirAll(dir, 0o755)
+		os.WriteFile(dir+"/install.sh", []byte(script), 0o644)
+		os.WriteFile(dir+"/app.json", []byte(`{"name": "`+id+`", "version": "`+version+`", "cmd": "sleep 300", `+kinds[id]+`}`), 0o644)
+	}
+	for id := range kinds {
+		write(id, "1", "true")
+		p.call("POST", "/api/store/"+id+"/install", nil, nil)
+		p.status(id, "created")
+		if id != "rests" {
+			p.call("POST", "/api/apps/"+id+"/action", map[string]string{"action": "start"}, nil)
+			p.status(id, "running")
+		}
+	}
+	for id := range kinds {
+		write(id, "2", map[bool]string{true: "exit 1", false: "sleep 0.2"}[id == "breaks"])
+	}
+	has := func(id string) string { a, _, _ := p.s.sup.Store.Get(id); return a.InstalledVersion() }
+
+	p.s.afterStart("test") // only restarted
+	time.Sleep(300 * time.Millisecond)
+	if has("runs") != "1" {
+		t.Error("updated without an update of phoned")
+	}
+	p.s.afterStart("0.1.0")
+	p.wait("the updates", func() bool { return has("runs") == "2" && has("rests") == "2" })
+	p.status("runs", "running")
+	p.status("breaks", "install-failed")
+	if s := p.app("rests").Status; s == "running" {
+		t.Error("started what was stopped")
+	}
+	if has("asks") != "1" || p.app("asks").Status != "running" {
+		t.Error("touched an app whose installer asks questions")
+	}
+	if has("open") != "1" || p.app("open").Status != "running" {
+		t.Error("closed an open terminal")
+	}
+	p.call("POST", "/api/apps/open/action", map[string]string{"action": "stop"}, nil)
+	p.wait("the update of what was open", func() bool { return has("open") == "2" })
+}

@@ -81,7 +81,10 @@ It needs `tmux`, and tells you if that's missing. Started like this, only the co
 ### Update
 
 Open **Settings → Software** on any of your devices and tap **Update**. phoned gets the new version, checks that it runs
-on your server, and restarts itself. That takes a few seconds, and your apps keep running. **Restart** is there too, for
+on your server, and restarts itself. That takes a few seconds, and your apps keep running.
+Then it updates the apps from the store that have a newer version, one after the other, and starts those again that were
+running. An open terminal program waits until you close it. Beeper's installer may ask you something, so it keeps its
+**Update** button in the Store, and so do all apps if installing needs your password. **Restart** is there too, for
 when something seems stuck.
 
 Before version 0.8 there was no such button. Run the `curl` line once more, stop `phoned serve` with Ctrl-C and start it
@@ -185,12 +188,13 @@ included.
 
 ### Let Claude call you
 
-With **Ringback** from the store, Claude can ring your phone and talk with you. The calls go through the free app
+With **Ringback** from the store, Claude can ring your phone, and Gemini talks with you. The calls go through the free app
 [Linphone](https://www.linphone.org) over the internet, so they cost nothing.
 
 1. Install Linphone on the phone that should ring, and make a free account there.
-2. Get Ringback from phoned's store. It compiles a part of itself, so give it a few minutes. Then open it, enter the
-   same account, and tap **Call me now**.
+2. Get Ringback from phoned's store. It compiles a part of itself, so give it a few minutes. Then open it, and enter the
+   same account and an API key from [Google AI Studio](https://aistudio.google.com/apikey), which is free. Choose one of
+   Google's more than 2,000 voices, and tap **Call me now**.
 3. In Online, tap **Let Claude call me**, and add the address and the key it shows to Claude's
    [connectors](https://claude.ai/customize/connectors).
 
@@ -198,19 +202,15 @@ Then tell Claude: "Call me and tell me a joke."
 
 - The calls have an address and a key of their own, which lead only to Ringback. Whoever has that key can ring you, up
   to ten times an hour, and nothing else.
-- What you say is turned into text on your server, and Claude gets the text. It works in English only.
-- It's more like a walkie-talkie than a person: there's a pause before each answer.
-- For a faster talk, choose **Gemini** on Ringback's page. Claude still starts the call and tells Gemini what it's about,
-  and reads what was said afterwards. You can hear and choose from Google's more than 2,000 voices there. You need an API key from [Google AI Studio](https://aistudio.google.com/apikey).
-  Your voice then goes to Google; with a free key, Google may use it to improve its products, and people may listen to it.
-- After a call, Ringback's page shows where its pauses came from, and how much sound got lost on the way. If the voice
+- Claude starts the call and tells Gemini what it's about, and reads what was said afterwards.
+- Your voice goes to Google. With a free key, Google may use the calls to improve its products, and people may listen to
+  them.
+- After a call, Ringback's page shows how long the pauses were, and how much sound got lost on the way. If the voice
   stutters, look at the Wi-Fi of both phones, and at the [wake lock](#keep-it-running-on-android) on the server.
-- If it mishears you, hold the phone to your ear or use a headset. On loudspeaker it may hear Claude's own voice too.
+- If it mishears you, hold the phone to your ear or use a headset. On loudspeaker it may hear its own voice too.
 - Focus and silent mode can keep the phone from ringing. For what really matters, have Claude write to you as well.
 
-The calls are made by [Ringback](https://github.com/mohitbadwal/ringback) and [PJSIP](https://www.pjsip.org), and
-[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) speaks and listens.
-[Smart Turn](https://github.com/pipecat-ai/smart-turn) notices when you're done.
+The calls are made by [Ringback](https://github.com/mohitbadwal/ringback) and [PJSIP](https://www.pjsip.org).
 
 ## Good to know
 

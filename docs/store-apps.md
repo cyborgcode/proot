@@ -284,5 +284,5 @@ copy the app folders into yours.
 
 ## Update it
 
-Change `version`, and whatever else is new: the address, the checksums, the command. Everyone who has the app gets an
-**Update** button. Their files stay, and so does anything they changed about the app themselves, like its name or color.
+Change `version`, and whatever else is new: the address, the checksums, the command. Everyone who has the app gets it
+together with their next update of phoned, or with the **Update** button in the Store. Their files stay, and so does anything they changed about the app themselves, like its name or color.

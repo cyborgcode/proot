@@ -116,6 +116,7 @@ const Trouble = {
 const NoCalls = {
   missing: "Ringback isn't installed. Get it from the store, and try a call with it first.",
   signedout: "Ringback doesn't know which phone to call yet. Open it to sign in to Linphone.",
+  nokey: "Ringback has no key for Gemini yet, which does the talking. Open it to enter one.",
   stopped: "Ringback isn't running. Start it from the home screen.",
 };
 
@@ -153,7 +154,7 @@ function claude({ claude: c }) {
 function calls({ claude: c }) {
   const it = h("section", h("h1", "Calls from Claude"));
   if (!c.calls) {
-    it.append(h("p", "Claude, and Claude Duet, can ring your phone and talk with you. The app Ringback on this server makes the calls."),
+    it.append(h("p", "Claude, and Claude Duet, can ring your phone. The app Ringback on this server makes the calls, and Gemini does the talking."),
       h("p", "For that, one address opens to the internet. It leads only to Ringback, and only with a key."),
       c.ringback === "missing" ? h("p.warn", NoCalls.missing) : h("button.primary", { id: "calls", onclick: () => set({ calls: true }) }, "Let Claude call me"));
     return it;
