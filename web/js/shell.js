@@ -243,7 +243,15 @@ const Fit = {
   now() {
     const vv = window.visualViewport;
     if (vv && Math.abs(vv.scale - 1) > 0.05) return; // zoomed in: leave it alone
-    const hgt = vv ? vv.height : innerHeight, root = document.documentElement;
+    const root = document.documentElement;
+    let hgt = vv ? vv.height : innerHeight;
+    // Opened from an iPhone's home screen, the page covers all of the screen, but iOS
+    // may leave out the status bar's height. That would show as a black bar below.
+    if (navigator.standalone) {
+      const whole = innerWidth > innerHeight ? Math.min(screen.width, screen.height) : Math.max(screen.width, screen.height);
+      const bar = parseFloat(getComputedStyle(root).getPropertyValue("scroll-padding-top")) || 0;
+      if (whole > hgt && whole - hgt <= bar + 1) hgt = whole;
+    }
     root.style.setProperty("--vh", hgt + "px");
     root.style.setProperty("--vy", (vv ? vv.offsetTop : 0) + "px");
     const w = innerWidth, a = document.activeElement;

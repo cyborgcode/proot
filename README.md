@@ -65,7 +65,8 @@ pretend server behind it, so tap whatever you like.
    ```
 
 3. It shows a link and a QR code. Open that on any device in your network, then choose **Add to Home screen** in the
-   browser's menu.
+   browser's menu. iPhones ask you to sign in once more there: in the browser, tap **Settings → Copy link**, and paste
+   it in the new app.
 
 Then have a look at [keeping it running](#keep-it-running-on-android), because Android likes to close things.
 

@@ -330,6 +330,8 @@ Views.settings = (win) => {
     group("Connection",
       h("div.row", h("div.words", h("b", "Your server"), link)),
       h("div.row", h("div.words", h("b", "About phoned"), h("small", "What it can do, and how it works")), h("a.button", { href: "https://github.com/cyborgcode/proot", target: "_blank", rel: "noreferrer" }, "Project page")),
+      row("Sign in on another device", "Copies a link to open or paste there. It contains your token, so whoever has it controls this server.",
+        h("button", { onclick: () => copyText(location.origin + location.pathname + "#t=" + token) }, "Copy link")),
       row("Sign out", "Forgets the token on this device only.", h("button.danger", { onclick: async () => {
         if (await ask({ title: "Sign out of this device?", text: "You'll need the link or token from your server to get back in. Your apps keep running.", yes: "Sign out", danger: true })) { saved.set("token", null); saved.set("state", null); location.hash = ""; location.reload(); }
       } }, icon("signout"), "Sign out"))));

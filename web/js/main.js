@@ -6,16 +6,25 @@ function lock() {
   if ($("#lock")) return;
   token = "";
   saved.set("token", null);
-  const input = h("input", { type: "password", placeholder: "Token", "aria-label": "Token", autocomplete: "current-password", required: true });
+  const input = h("input", { type: "password", placeholder: "Link or token", "aria-label": "Link or token", autocomplete: "current-password", required: true });
+  const paste = async () => {
+    try { input.value = (await navigator.clipboard.readText()).trim(); } catch { /* not allowed, so they paste it themselves */ }
+    input.value ? enter(input.value) : input.focus();
+  };
   const el = h("div", { id: "lock" }, h("form", { onsubmit: (e) => { e.preventDefault(); enter(input.value); } },
-    h("div.logo", "phone", h("i", "d")),
-    h("p", "Open the link that ", h("code", "phoned serve"), " printed on your server, scan its code, or paste the token."),
-    h("div.join", input, h("button.primary", "Unlock"))));
+    h("img", { src: "icon.svg", alt: "", width: 84, height: 84 }),
+    h("h1", "Sign in to phoned"),
+    h("p", "Paste your sign-in link or your token."),
+    h("div.join", input, navigator.clipboard?.readText && h("button", { type: "button", onclick: paste }, "Paste")),
+    h("button.primary", "Sign in"),
+    h("div.where", h("b", "Where to find it"),
+      h("p", "On a device that's signed in, like the browser you came from: ", h("b", "Settings → Copy link"), "."),
+      h("p", "Or on the server itself: ", h("code", "cat ~/.phoned/token")))));
   $("#os").append(el);
   if (!COARSE) input.focus();
 }
 function enter(t) {
-  token = (t.match(/[0-9a-f]{16,}/i) || [t.trim()])[0]; // a whole link works too
+  token = (t.match(/#t=([^&\s]+)/) || t.match(/([0-9a-f]{16,})/i) || [0, t.trim()])[1]; // a whole link works too
   api("GET", "/api/settings").then(() => {
     saved.set("token", token);
     $("#lock")?.remove();
