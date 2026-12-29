@@ -1,5 +1,5 @@
 {
-  "name": "Ringback", "version": "12", "category": "Connect", "order": 107,
+  "name": "Ringback", "version": "13", "category": "Connect", "order": 107,
   "tagline": "Claude rings your phone, and Gemini talks with you",
   "about": "Claude rings your phone when you ask it to, or when something is urgent. You pick up and talk with Gemini, which answers fast and in many languages, in the voice you want. Afterwards Claude reads what was said. It calls the free Linphone app over the internet.",
   "experimental": "It's new, and only few people have tried it, so tell us how it goes.",

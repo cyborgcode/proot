@@ -17,7 +17,8 @@ grep -q 'verifyServer = True; ' ringback/voice_agent.py || die "This isn't the R
 say "Installing what it needs to talk to Claude and Gemini"
 venv/bin/python -c '' 2>/dev/null || python3 -m venv --clear venv
 venv/bin/python -m pip install --disable-pip-version-check --no-input --only-binary :all: mcp==1.30.0 websockets==17.4
-rm -f voices.json.gz # the list of voices that version 11 had
+# Version 11 had a list of voices, and up to 12 they were recorded without their language.
+rm -rf voices.json.gz voices
 # Up to version 10, it also spoke and listened by itself, with a gigabyte of models.
 if [ -d models ]; then
 	rm -rf models robot names

@@ -236,7 +236,7 @@ class Phone:
         if self.taken():
             return "There already is a call. get_conversation returns what they say."
         picked_up = asyncio.get_running_loop().create_future()
-        self.gemini = gemini.Conversation(self.settings["key"], self.settings["model"], self.settings.get("voice", ""),
+        self.gemini = gemini.Conversation(self.settings["key"], self.settings["model"], self.settings.get("voice", ""), self.settings.get("language", ""),
                                           opening, about, say=log)
         self.calling = asyncio.create_task(self.talk(self.gemini, picked_up))
         return await asyncio.shield(picked_up)
@@ -428,12 +428,28 @@ asking_gemini = asyncio.Lock()
 tapped = None  # the voice that was chosen last. Those tapped before it needn't be asked for anymore
 
 
+known = {}  # what people entered -> the voice's id and language
+
+
+async def right_voice(settings):
+    """The settings with the voice as Google calls it, and its language."""
+    name = settings.get("voice", "")
+    if name and name not in known:
+        try:
+            known[name] = await asyncio.to_thread(gemini.find_voice, settings["key"], name)
+        except (OSError, ValueError, AttributeError, TypeError) as e:
+            log(f"Couldn't look for the voice in Google's list: {e}")
+            return settings | {"language": ""}
+    voice, language = known.get(name, ("", ""))
+    return settings | {"voice": voice, "language": language}
+
+
 async def gemini_sample(settings, again=False):
     """A recording of Gemini's voice. The first time it has to speak, which also tells
     whether the key, the model and the voice are right."""
     path = GEMINI_VOICES / f"{settings['model']} {urllib.parse.quote(settings.get('voice', ''), safe=' ')[:200]}.wav"
     if again or not path.exists():
-        sound = await gemini.Conversation(settings["key"], settings["model"], settings.get("voice", ""),
+        sound = await gemini.Conversation(settings["key"], settings["model"], settings.get("voice", ""), settings.get("language", ""),
                                           "Hi, it's Gemini, calling from your server. Do you have a minute?", say=log).sample()
         GEMINI_VOICES.mkdir(exist_ok=True)
         with wave.open(str(TMP / "voice.wav"), "wb") as w:
@@ -481,6 +497,7 @@ async def set_gemini(request):
         if not re.fullmatch(r"[\w.-]{10,300}", new.get("key", ""), re.ASCII):
             return JSONResponse({"error": "That isn't an API key." if key else "The API key is missing."}, 400)
         try:
+            new = await right_voice(new)
             await gemini_sample(new, new["key"] != phone.settings.get("key"))
         except gemini.Problem as e:
             return JSONResponse({"error": str(e)}, 400)
@@ -503,7 +520,7 @@ async def get_sample(request):
         async with asking_gemini:
             if tapped != voice:
                 return JSONResponse({"error": "Another voice was chosen."}, 409)
-            path = await gemini_sample(phone.settings | {"voice": voice})
+            path = await gemini_sample(await right_voice(phone.settings | {"voice": voice}))
     except gemini.Problem as e:
         return JSONResponse({"error": str(e)}, 502)
     return FileResponse(path, media_type="audio/wav", headers={"Cache-Control": "no-store"})

@@ -5,27 +5,32 @@ import array
 import asyncio
 import base64
 import json
+import re
 import time
 import types
+import urllib.parse
+import urllib.request
 
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus, WebSocketException
 
 URL = ("wss://generativelanguage.googleapis.com/ws/"
        "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent")
+LIBRARY = "https://generativelanguage.googleapis.com/v1beta/voices"
 MODELS = ["gemini-4-live", "gemini-live-1"]  # the first one has no daily limit in the free plan
 HEARS, SPEAKS = 16000, 24000  # samples a second
 QUIET = 90       # seconds without a word from anyone until we hang up
 LONGEST = 3600   # seconds that a call may take
 REMEMBERS = 12000  # tokens, 25 for a second of sound. All of them may count again at every
 #                    answer, and the free plan allows 65,000 a minute.
-RULES = """You are Gemini, an AI, and you're on the phone with the owner of a small server at home. Talk like people do on the \
-phone: one to three short sentences, then let them speak. No lists, links or code. Speak the language that they speak.
+# No [brackets] in what it's told, and nothing about how to sound: both change the voice.
+RULES = """You are Gemini, an AI, in a voice call with the owner of a small server at home. Say one to three short sentences, \
+then let them speak. No lists, links or code. Speak the language that they speak.
 You can only talk. You can't look anything up, or do anything on the server. If you don't know something, say so.
 {role}
 When they say goodbye, or everything is said, say a short goodbye and use the function hang_up. Never say its name aloud. \
 If a mailbox answers, leave a short message and hang up.
-Text in [brackets] comes from the server and not from them. Follow it without reading it aloud."""
+What you get as text comes from the server and not from them. Follow it without reading it aloud."""
 FOR_CLAUDE = """You call for Claude, the AI assistant that they use. Claude reads what was said after the call. If they want \
 something done, say that you'll pass it on to Claude, and never that it's done already.
 What Claude told you for this call: {about}"""
@@ -63,6 +68,32 @@ def explain(e, key=""):
     return f"Google ended the connection: {words[:200]}" if words else "Google ended the connection."
 
 
+def find_voice(key, name):
+    """The id and the language of one of Google's voices. Some models take any name and speak
+    with another voice if they don't know it, and without the language all of them sound
+    American. Raises a Problem if there's no such voice, OSError or ValueError if the list
+    can't be read."""
+    plain = lambda text: re.sub(r"[\W_]+", " ", text or "").strip().casefold()
+    found, page = [], ""
+    for _ in range(20):
+        ask = {"type": "prebuilt", "page_size": 1000} | ({"page_token": page} if page else {})
+        request = urllib.request.Request(LIBRARY + "?" + urllib.parse.urlencode(ask), headers={"x-goog-api-key": key})
+        with urllib.request.urlopen(request, timeout=15) as answer:
+            part = json.load(answer)
+        found += [v for v in part.get("voices") or [] if v.get("id") and v.get("type", "prebuilt") == "prebuilt"]
+        page = part.get("next_page_token")
+        if not page:
+            break
+    if not found:
+        raise ValueError("Google sent an empty list")
+    fits = [v for v in found if plain(v["id"]) == plain(name)] or [v for v in found if plain(v.get("display_name")) == plain(name)]
+    if len(fits) == 1:
+        return fits[0]["id"], fits[0].get("language_code") or ""
+    near = [v["id"] for v in fits or found if fits or plain(name) in plain(v["id"] + " " + (v.get("display_name") or ""))][:4]
+    raise Problem(("Several voices have this name" if fits else "Google's library has no voice with this name")
+                  + (": " if fits else ". These are close: " if near else "") + ", ".join(near) + ".")
+
+
 def loudness(sound):
     samples = array.array("h", sound)
     return (sum(x * x for x in samples) / len(samples)) ** 0.5
@@ -71,8 +102,8 @@ def loudness(sound):
 class Conversation:
     """One call. open connects, run talks until it's over."""
 
-    def __init__(self, key, model, voice, opening, about=None, log=None, pace=None, say=print):
-        self.key, self.model, self.voice, self.opening = key, model, voice, opening
+    def __init__(self, key, model, voice, language, opening, about=None, log=None, pace=None, say=print):
+        self.key, self.model, self.voice, self.language, self.opening = key, model, voice, language, opening
         self.role = FOR_FUN if about is None else FOR_CLAUDE.format(about=about.strip() or "nothing more than the first line.")
         self.log = [] if log is None else log
         self.pace = [] if pace is None else pace
@@ -98,6 +129,8 @@ class Conversation:
                "inputAudioTranscription": {}, "outputAudioTranscription": {}}
         if self.voice:  # or Google chooses
             ask["generationConfig"]["speechConfig"] = {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": self.voice}}}
+            if self.language:
+                ask["generationConfig"]["speechConfig"]["languageCode"] = self.language
         if not self.plain:
             ask |= {"sessionResumption": {"handle": self.handle} if self.handle else {},
                     "contextWindowCompression": {"triggerTokens": str(REMEMBERS),
@@ -121,9 +154,12 @@ class Conversation:
                     await ws.close()
                 problem = explain(e, self.key)
                 # 1007 means that it doesn't know or like something we sent.
-                if not self.plain and problem.startswith("Google ended") and getattr(getattr(e, "rcvd", None), "code", 0) == 1007:
+                if (self.language or not self.plain) and problem.startswith("Google ended") and getattr(getattr(e, "rcvd", None), "code", 0) == 1007:
                     self.say(f"{problem} Trying it with fewer settings.")
-                    self.plain = True
+                    if self.language:
+                        self.language = ""
+                    else:
+                        self.plain = True
                     continue
                 raise Problem(problem) from e
 
@@ -143,7 +179,7 @@ class Conversation:
                 if message.get("serverContent", {}).get("turnComplete"):
                     return
         try:
-            await self.ws.send(json.dumps({"realtimeInput": {"text": f"[This is a test of your voice. Say only: “{self.opening}”]"}}))
+            await self.ws.send(json.dumps({"realtimeInput": {"text": f"This is a test of your voice. Say only this: “{self.opening}”"}}))
             await asyncio.wait_for(answer(), 20)
         except (OSError, asyncio.TimeoutError, WebSocketException) as e:
             if not self.mouth.sound:
@@ -155,7 +191,7 @@ class Conversation:
         return bytes(self.mouth.sound)
 
     def tell(self, text):
-        self.notes.append(f"[{text}]")
+        self.notes.append(text)
 
     def leave(self, words=""):
         """Ends the call, after a goodbye."""
@@ -168,7 +204,7 @@ class Conversation:
         gone() tells whether they hung up."""
         self.mouth = mouth
         self.lively = time.time()
-        self.notes.insert(0, f"[They picked up. Begin with: “{self.opening}”]")
+        self.notes.insert(0, f"They picked up. Begin with this: “{self.opening}”")
         listening = asyncio.create_task(self.listen())
         try:
             return await self.talk(ears, gone, listening)
