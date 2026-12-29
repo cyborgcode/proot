@@ -11,7 +11,6 @@ All of it is on the socket $APP_SOCK, which only the owner's programs can open.
 """
 import asyncio
 import functools
-import gzip
 import json
 import os
 import re
@@ -26,7 +25,6 @@ from pathlib import Path
 HERE = Path(os.environ["APP_DIR"])
 ACCOUNT = HERE / "account.json"
 GEMINI_VOICES = HERE / "voices"  # how those sound that were tried
-LIBRARY = HERE / "voices.json.gz"  # what Google offers, as the page gets it
 GEMINI = HERE / "gemini.json"  # the key, the model and the voice
 TMP = HERE / "tmp"
 shutil.rmtree(TMP, ignore_errors=True)
@@ -427,7 +425,6 @@ async def set_account(request):
 
 
 asking_gemini = asyncio.Lock()
-asking_library = asyncio.Lock()
 tapped = None  # the voice that was chosen last. Those tapped before it needn't be asked for anymore
 
 
@@ -490,23 +487,6 @@ async def set_gemini(request):
         save(GEMINI, new)
         phone.settings = new
         return state()
-
-
-@mcp.custom_route("/voices", methods=["GET"])
-async def voices(request):
-    """Google's voices to choose from. They're asked for again after a day."""
-    async with asking_library:
-        if not LIBRARY.exists() or time.time() - LIBRARY.stat().st_mtime > 86400:
-            try:
-                found = await asyncio.to_thread(gemini.library, phone.settings.get("key", ""))
-                part = LIBRARY.with_suffix(".part")
-                part.write_bytes(gzip.compress(json.dumps({"voices": found}, ensure_ascii=False).encode()))
-                os.replace(part, LIBRARY)
-            except gemini.Problem as e:
-                log(f"Google's voices: {e}")
-                if not LIBRARY.exists():
-                    return JSONResponse({"error": str(e)}, 502)
-    return FileResponse(LIBRARY, media_type="application/json", headers={"Content-Encoding": "gzip", "Cache-Control": "no-cache"})
 
 
 @mcp.custom_route("/sample", methods=["GET"])

@@ -188,8 +188,8 @@ around it:
   be cut off. Gemini has one tool, to hang up. Google ends connections after some minutes, so the app connects again where
   the conversation was. Old parts of long calls are dropped at 12,000 tokens, because every answer may count all of them
   again, and the free plan allows 65,000 a minute. If Google rejects these finer settings, it goes on without them.
-- **Voices.** They come from Google's list, which is asked for once a day. It has no recordings, so Gemini says a sentence
-  with every voice that's tapped, and the last 100 of these are kept.
+- **Voices.** The owner enters a name from AI Studio. Gemini says a sentence with it, which tells whether it exists, and
+  the recording is kept. There was a list of Google's 2,000 voices once, with names that people didn't know from there.
 - **Claude used to talk itself**, up to version 10, with models that listened and spoke on this server. That took 1.1 GB,
   English, and a long pause before every answer.
 - **Sound.** By itself PJSIP would talk over Speex, which is outdated, leave out quiet parts and cut everything above
