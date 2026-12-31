@@ -16,13 +16,10 @@ body { background: var(--bg); color: var(--fg); font: 15px/1.45 system-ui, -appl
 main { max-width: 600px; margin: auto; display: grid; gap: 12px; }
 section { background: var(--panel); border-radius: 20px; padding: 16px; display: grid; gap: 12px; justify-items: start; }
 h1 { font-size: 19px; letter-spacing: -.01em; }
-p, li { color: #c5cde0; text-wrap: pretty; overflow-wrap: anywhere; }
+p { color: #c5cde0; text-wrap: pretty; overflow-wrap: anywhere; }
 b { color: var(--fg); font-weight: 600; }
 small { font-size: 13px; color: var(--dim); }
 a { color: var(--accent); }
-ol { padding: 0; list-style: none; counter-reset: n; display: grid; gap: 16px; width: 100%; }
-li { counter-increment: n; display: grid; gap: 9px; padding-left: 36px; position: relative; }
-li::before { content: counter(n); position: absolute; left: 0; top: -1px; width: 24px; height: 24px; border-radius: 50%; background: var(--panel2); color: var(--fg); font-size: 13px; font-weight: 600; display: grid; place-items: center; }
 form { display: grid; gap: 12px; width: 100%; justify-items: start; }
 label { display: grid; gap: 5px; width: 100%; font-weight: 550; }
 input { width: 100%; font: 16px/1.4 inherit; font-family: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 11px; padding: 10px 12px; }
@@ -34,66 +31,52 @@ button:disabled { opacity: .6; cursor: default; }
 .wait { display: flex; gap: 11px; align-items: center; color: var(--fg); }
 .wait::before { content: ""; flex: none; width: 18px; height: 18px; border-radius: 50%; border: 3px solid #ffffff2b; border-top-color: var(--accent); animation: spin .8s linear infinite; }
 @keyframes spin { to { rotate: 1turn; } }
-.good, .warn { border-radius: 13px; padding: 11px 13px; background: #3a2f17; color: #ffe2ac; }
-.good { background: #14352a; color: #b6f2d3; }
+.warn { border-radius: 13px; padding: 11px 13px; background: #3a2f17; color: #ffe2ac; }
 #oops { position: fixed; left: 14px; right: 14px; bottom: calc(14px + env(safe-area-inset-bottom, 0px)); max-width: 480px; margin: auto; background: #ffd9d9; color: #5c1019; border-radius: 16px; padding: 11px 17px; font-weight: 550; }
 @media (prefers-reduced-motion: reduce) { .wait::before { animation-duration: 3s; } }
-.line { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; }
-.line > :first-child { min-width: 0; }
-.quiet { background: none; color: var(--accent); padding: 0 4px; margin: -8px -4px; }
-.field { display: flex; gap: 8px; width: 100%; }
-.field input { flex: 1; min-width: 0; }
-select { font: 15px system-ui, sans-serif; color: var(--fg); background: var(--panel2); border: 0; border-radius: 11px; padding: 0 10px; min-height: 40px; }
+.quiet { background: none; color: var(--accent); }
+.wide { width: 100%; min-height: 54px; font-size: 17px; border-radius: 15px; }
+#ready { justify-items: center; text-align: center; padding: 30px 20px 14px; gap: 16px; }
+#now { text-align: left; min-height: 54px; }
+#ready > div { display: grid; gap: 3px; }
+#ready .warn { width: 100%; }
+#done { justify-self: center; }
 </style>
 <main hidden>
-  <section id="signin">
-    <h1>The phone that should ring</h1>
-    <ol>
-      <li><p>Install the app <b>Linphone</b> on it. Make a free account there, or on <a href="https://subscribe.linphone.org" target="_blank" rel="noopener noreferrer">Linphone's website</a>, and sign in to the app.</p></li>
-      <li><p>Allow it to use the microphone and to send notifications.</p></li>
-      <li>
-        <p>Enter the same account here, so that this server can call you with it.</p>
-        <form id="account">
-          <label>Linphone username <input name="user" required autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"></label>
-          <label>Password <input name="password" type="password" required autocomplete="off"></label>
-          <div class="field"><button class="primary">Save</button><button type="button" id="back">Cancel</button></div>
-        </form>
-        <small>Take a password that you use nowhere else. It's stored on this server, because calling needs it.</small>
-      </li>
-    </ol>
-  </section>
   <section id="ready">
-    <div class="line"><p>Calls go to <b id="who"></b></p><button class="quiet" id="change">Change</button></div>
-    <button class="primary" id="try">Call me now</button>
+    <div><h1>Talk with Gemini</h1><p>It rings <b id="who"></b> in Linphone.</p></div>
+    <button class="primary wide" id="try">Call me now</button>
     <p class="wait" id="now" role="status"></p>
-    <p id="result" role="status"></p>
-    <small id="how">Pick up and talk. Say goodbye to end the call.</small>
-    <small id="pace" hidden></small>
+    <p class="warn" id="result" role="status"></p>
+    <button class="quiet" id="change">Settings</button>
   </section>
-  <section id="talker">
-    <form class="field" id="key">
-      <input name="key" type="password" required placeholder="Gemini API key" aria-label="Gemini API key" autocomplete="off" autocapitalize="none" spellcheck="false">
+  <section id="phone">
+    <h1>Your phone</h1>
+    <p>Get the free app <b>Linphone</b>, <a href="https://subscribe.linphone.org" target="_blank" rel="noopener noreferrer">make an account</a> and sign in there. Allow the microphone and notifications. Then enter the same account here.</p>
+    <form id="account">
+      <label>Linphone username <input name="user" required autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"></label>
+      <label>Password <input name="password" type="password" required autocomplete="off"></label>
       <button class="primary">Save</button>
     </form>
-    <small id="where">Gemini talks with you in the calls, and needs a key for that. Make one for free in <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio</a>. It's stored on this server.</small>
-    <form class="field" id="voice">
-      <input name="voice" maxlength="100" placeholder="Voice name from AI Studio" aria-label="Voice name from AI Studio" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="go">
-      <button class="primary">Play</button>
+    <small>Take a password that you use nowhere else. It's stored on this server, because calling needs it.</small>
+  </section>
+  <section id="talker">
+    <h1>Gemini</h1>
+    <p id="has">Your key is saved. To use another one, enter it here.</p>
+    <p id="where">It talks with you in the calls and needs a key. <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Make one for free</a> and enter it here. It's stored on this server.</p>
+    <form id="key">
+      <label>API key <input name="key" type="password" required autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+      <button class="primary">Save</button>
     </form>
-    <small id="using" role="status"></small>
-    <div class="line" id="rest">
-      <select id="model" aria-label="Model"><option value="gemini-4-live">Gemini 4 Live</option><option value="gemini-live-1">Gemini Live 1</option></select>
-      <button class="quiet" id="forget">Remove the key</button>
-    </div>
     <small>Your voice goes to Google. With a free key, Google may use the calls to improve its products, and people may listen to them.</small>
   </section>
   <small id="online">So that Claude can start calls, open the app Online and tap “Let Claude call me”.</small>
+  <button id="done">Done</button>
 </main>
 <p id="oops" role="alert" hidden></p>
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
-let used; // the voice that calls have
 let changing = false, saving = false, timer;
 
 function oops(text) { $("oops").textContent = text; $("oops").hidden = !text; }
@@ -105,31 +88,34 @@ async function ask(path, body) {
   return v;
 }
 
+/* What was wrong with the last call, if anything. */
+function trouble(s) {
+  if (s.now || s.talking) return "";
+  if (s.result && !s.result.ok) return s.result.text;
+  const p = s.pace;
+  return Math.max(p.lost_gemini || 0, p.lost_you || 0) > 2 || Math.max(p.uneven_gemini || 0, p.uneven_you || 0) > 30
+    ? "The connection was weak in the last call, on the phone or on this server." : "";
+}
+
 function draw(s) {
-  const here = s.user && !changing;
+  const set = s.user && s.key;
   document.querySelector("main").hidden = false;
-  $("signin").hidden = here;
-  $("back").hidden = !s.user;
-  for (const id of ["ready", "talker", "online"]) $(id).hidden = !here;
+  $("ready").hidden = !set || changing;
+  $("phone").hidden = !!s.user && !changing;
+  $("talker").hidden = !s.user || (s.key && !changing);
+  $("has").hidden = !s.key;
+  $("where").hidden = s.key;
+  $("online").hidden = $("done").hidden = !set || !changing;
   $("who").textContent = s.user;
-  $("now").hidden = !s.now && !s.talking;
-  const now = { Starting: "Starting", Ringing: "Ringing. The first time, it can take a moment.", Talking: "You're talking" }[s.now] || "There's a call right now";
+  const busy = !!s.now || s.talking;
+  $("now").hidden = !busy;
+  const now = { Starting: "Starting", Ringing: "Ringing. Pick up in Linphone.", Talking: "You're talking. Say goodbye to end the call." }[s.now] || "There's a call right now";
   if ($("now").textContent !== now) $("now").textContent = now;
-  $("try").disabled = $("change").disabled = !!s.now || s.talking;
-  $("try").hidden = $("how").hidden = !s.key;
-  $("key").hidden = $("where").hidden = s.key;
-  for (const id of ["voice", "using", "rest"]) $(id).hidden = !s.key;
-  if (used !== s.voice) $("voice").voice.value = used = s.voice;
-  $("using").textContent = `Calls use ${used || "a voice that Google chooses"}. For another one, enter its exact name. Playing it also selects it.`;
-  if (document.activeElement !== $("model")) $("model").value = s.model;
-  for (const b of document.querySelectorAll("#talker button, #model")) b.disabled = s.talking;
-  $("result").hidden = !s.result || !!s.now;
-  const { answer } = s.pace, sec = (n) => n.toFixed(1) + " s";
-  $("pace").hidden = !answer || s.talking;
-  if (answer) $("pace").textContent = "In the last call, Gemini answered after " + sec(answer) + " on average."
-    + (s.pace.lost_gemini === undefined ? "" : ` Lost on the way: ${s.pace.lost_gemini}% of Gemini's voice` + (s.pace.lost_you === undefined ? "." : ` and ${s.pace.lost_you}% of yours.`)
-      + (Math.max(s.pace.lost_gemini, s.pace.lost_you || 0) > 2 || Math.max(s.pace.uneven_gemini || 0, s.pace.uneven_you || 0) > 30 ? " That's a weak connection, on the phone or on this server." : ""));
-  if (s.result) { $("result").textContent = s.result.text; $("result").className = s.result.ok ? "good" : "warn"; }
+  $("try").hidden = $("change").hidden = busy;
+  for (const b of document.querySelectorAll("form button")) if (!saving) b.disabled = busy;
+  const text = trouble(s);
+  $("result").hidden = !text;
+  if ($("result").textContent !== text) $("result").textContent = text;
 }
 
 async function poll() {
@@ -140,73 +126,32 @@ async function poll() {
 }
 document.addEventListener("visibilitychange", poll);
 
-$("account").onsubmit = async (e) => {
-  e.preventDefault();
-  const f = e.target, button = f.querySelector("button");
-  saving = button.disabled = true;
-  try {
-    await ask("account", { user: f.user.value, password: f.password.value });
-    f.reset();
-    oops("");
-    // It starts again with the new account.
-    await new Promise((done) => setTimeout(done, 1200));
-    changing = false;
-  } catch (err) { oops(err.message); setTimeout(() => { saving = false; }, 5000); button.disabled = false; return; }
-  saving = button.disabled = false;
-  poll();
-};
-async function set(body) {
-  try {
-    const s = await ask("gemini", body);
-    saving = false;
-    oops("");
-    draw(s);
-    return true;
-  } catch (err) { complain(err.message); }
+/* Sends a form, and says what's wrong with it for a while if it isn't taken. */
+function form(id, send) {
+  $(id).onsubmit = async (e) => {
+    e.preventDefault();
+    const f = e.target, button = f.querySelector("button");
+    saving = button.disabled = true;
+    button.textContent = "Checking";
+    try {
+      await send(f);
+      f.reset();
+      oops("");
+      changing = saving = false;
+    } catch (err) { oops(err.message); setTimeout(() => { saving = false; }, 5000); }
+    button.textContent = "Save";
+    button.disabled = false;
+    poll();
+  };
 }
-/* Plays a voice and takes it. Phones only allow sound right after a tap, so it can't wait until it's saved. */
-$("voice").onsubmit = async (e) => {
-  e.preventDefault();
-  if (playing !== null) return stop();
-  const name = e.target.voice.value.trim();
-  e.target.voice.blur();
-  listen(name);
-  if (!(await set({ voice: name })) && playing === name) stop();
-  poll();
-};
-$("key").onsubmit = async (e) => {
-  e.preventDefault();
-  const button = e.target.querySelector("button");
-  button.disabled = true;
-  button.textContent = "Checking";
-  if (await set({ key: e.target.key.value })) e.target.reset();
-  button.textContent = "Save";
-  button.disabled = false;
-  poll();
-};
-$("model").onchange = async (e) => { stop(); e.target.blur(); const value = e.target.value; await set({ model: value }); poll(); };
-$("forget").onclick = async () => { stop(); await set({ forget: true }); poll(); };
-function complain(text) { saving = true; oops(text); setTimeout(() => { saving = false; }, 4000); }
-/* The voice. The first time can take a few seconds. */
-const player = new Audio();
-let playing = null, sounding = false; // which one, and whether it can be heard already
-function shown() {
-  $("voice").querySelector("button").textContent = playing === null ? "Play" : sounding ? "Stop" : "Loading";
-}
-function stop() { player.pause(); playing = null; sounding = false; shown(); }
-function listen(voice) {
-  playing = voice;
-  sounding = false;
-  shown();
-  player.src = "sample?voice=" + encodeURIComponent(voice);
-  player.play().catch(() => {});
-}
-player.onplaying = () => { if (playing !== null) { sounding = true; shown(); } };
-player.onended = stop;
-player.onerror = () => { if (playing !== null) stop(); };
+form("account", async (f) => {
+  await ask("account", { user: f.user.value, password: f.password.value });
+  await new Promise((done) => setTimeout(done, 1200)); // it starts again with the new account
+});
+form("key", (f) => ask("key", { key: f.key.value }));
 $("try").onclick = async () => { try { draw(await ask("try", {})); } catch (e) { oops(e.message); } poll(); };
-$("change").onclick = () => { changing = true; poll(); };
-$("back").onclick = () => { changing = false; poll(); };
+$("change").onclick = () => { changing = true; poll(); scrollTo(0, 0); };
+$("done").onclick = () => { changing = false; poll(); scrollTo(0, 0); };
 poll();
 </script>
 </html>

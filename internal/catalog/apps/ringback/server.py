@@ -5,7 +5,7 @@ adds what it needs on a phone that is a server:
 
 - Gemini at the other end, with sound that streams both ways (gemini.py).
 - Its tools over HTTP, for the app Online to pass on to Claude.
-- A page to sign in to Linphone, to choose a voice and to try it.
+- A page to sign in to Linphone, to enter the key for Gemini and to be called.
 
 All of it is on the socket $APP_SOCK, which only the owner's programs can open.
 """
@@ -17,15 +17,12 @@ import re
 import shutil
 import sys
 import time
-import urllib.parse
-import wave
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(os.environ["APP_DIR"])
 ACCOUNT = HERE / "account.json"
-GEMINI_VOICES = HERE / "voices"  # how those sound that were tried
-GEMINI = HERE / "gemini.json"  # the key, the model and the voice
+GEMINI = HERE / "gemini.json"  # the key
 TMP = HERE / "tmp"
 shutil.rmtree(TMP, ignore_errors=True)
 TMP.mkdir(mode=0o700)
@@ -236,8 +233,7 @@ class Phone:
         if self.taken():
             return "There already is a call. get_conversation returns what they say."
         picked_up = asyncio.get_running_loop().create_future()
-        self.gemini = gemini.Conversation(self.settings["key"], self.settings["model"], self.settings.get("voice", ""), self.settings.get("language", ""),
-                                          opening, about, say=log)
+        self.gemini = gemini.Conversation(self.settings["key"], opening, about, say=log)
         self.calling = asyncio.create_task(self.talk(self.gemini, picked_up))
         return await asyncio.shield(picked_up)
 
@@ -385,8 +381,7 @@ async def get_conversation() -> str:
 
 def state():
     return JSONResponse({"user": phone.user, "now": phone.now, "result": phone.result,
-                         "key": "key" in phone.settings, "model": phone.settings.get("model", gemini.MODELS[0]),
-                         "voice": phone.settings.get("voice", ""),
+                         "key": "key" in phone.settings,
                          "pace": {k: round(sum(v) / len(v), 1) for k, v in phone.pace.items() if v},
                          "talking": phone.taken()}, headers={"Cache-Control": "no-store"})
 
@@ -395,8 +390,7 @@ def state():
 async def page(request):
     return FileResponse(HERE / "page.html", headers={
         "Cache-Control": "no-cache", "Referrer-Policy": "no-referrer",
-        "Content-Security-Policy": "default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
-                                   "media-src 'self'"})
+        "Content-Security-Policy": "default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"})
 
 
 @mcp.custom_route("/state", methods=["GET"])
@@ -424,106 +418,18 @@ async def set_account(request):
     return JSONResponse({"user": user})
 
 
-asking_gemini = asyncio.Lock()
-tapped = None  # the voice that was chosen last. Those tapped before it needn't be asked for anymore
-
-
-known = {}  # what people entered -> the voice's id and language
-
-
-async def right_voice(settings):
-    """The settings with the voice as Google calls it, and its language."""
-    name = settings.get("voice", "")
-    if name and name not in known:
-        try:
-            known[name] = await asyncio.to_thread(gemini.find_voice, settings["key"], name)
-        except (OSError, ValueError, AttributeError, TypeError) as e:
-            log(f"Couldn't look for the voice in Google's list: {e}")
-            return settings | {"language": ""}
-    voice, language = known.get(name, ("", ""))
-    return settings | {"voice": voice, "language": language}
-
-
-async def gemini_sample(settings, again=False):
-    """A recording of Gemini's voice. The first time it has to speak, which also tells
-    whether the key, the model and the voice are right."""
-    path = GEMINI_VOICES / f"{settings['model']} {urllib.parse.quote(settings.get('voice', ''), safe=' ')[:200]}.wav"
-    if again or not path.exists():
-        sound = await gemini.Conversation(settings["key"], settings["model"], settings.get("voice", ""), settings.get("language", ""),
-                                          "Hi, it's Gemini, calling from your server. Do you have a minute?", say=log).sample()
-        GEMINI_VOICES.mkdir(exist_ok=True)
-        with wave.open(str(TMP / "voice.wav"), "wb") as w:
-            w.setnchannels(1)
-            w.setsampwidth(2)
-            w.setframerate(gemini.SPEAKS)
-            w.writeframes(sound)
-        os.replace(TMP / "voice.wav", path)
-        for old in sorted(GEMINI_VOICES.iterdir(), key=lambda p: p.stat().st_mtime)[:-100]:  # 250 KB each
-            old.unlink()
-    return path
-
-
-def voice_name(text):
-    name = " ".join(str(text).split())
-    return name if len(name) <= 100 and name.isprintable() else None
-
-
-@mcp.custom_route("/gemini", methods=["POST"])
-async def set_gemini(request):
-    """Takes what should change: key, model or voice."""
-    global tapped
-    ask = await request.json()
-    if "voice" in ask:
-        tapped = voice_name(ask["voice"])
-    async with asking_gemini:
-        if "voice" in ask and tapped != voice_name(ask["voice"]):
-            return state()
-        if phone.taken():
-            return JSONResponse({"error": "There's a call right now. Try again after it."}, 409)
-        if ask.get("forget"):
-            GEMINI.unlink(missing_ok=True)
-            phone.settings = {}
-            return state()
-        new = {"model": gemini.MODELS[0], "voice": ""} | phone.settings
-        new.pop("on", None)  # once there was a choice
-        if key := str(ask.get("key", "")).strip():
-            new["key"] = key
-        if ask.get("model") in gemini.MODELS:
-            new["model"] = ask["model"]
-        if "voice" in ask:
-            new["voice"] = voice_name(ask["voice"])
-            if new["voice"] is None:
-                return JSONResponse({"error": "That isn't the name of a voice."}, 400)
-        if not re.fullmatch(r"[\w.-]{10,300}", new.get("key", ""), re.ASCII):
-            return JSONResponse({"error": "That isn't an API key." if key else "The API key is missing."}, 400)
-        try:
-            new = await right_voice(new)
-            await gemini_sample(new, new["key"] != phone.settings.get("key"))
-        except gemini.Problem as e:
-            return JSONResponse({"error": str(e)}, 400)
-        save(GEMINI, new)
-        phone.settings = new
-        return state()
-
-
-@mcp.custom_route("/sample", methods=["GET"])
-async def get_sample(request):
-    """How a voice sounds."""
-    global tapped
-    if phone.taken():
-        return JSONResponse({"error": "There's a call right now. Try again after it."}, 409)
-    voice = voice_name(request.query_params.get("voice", ""))
-    if voice is None or "key" not in phone.settings:
-        return JSONResponse({"error": "That isn't the name of a voice."}, 400)
-    tapped = voice
+@mcp.custom_route("/key", methods=["POST"])
+async def set_key(request):
+    key = str((await request.json()).get("key", "")).strip()
+    if not re.fullmatch(r"[\w.-]{10,300}", key, re.ASCII):
+        return JSONResponse({"error": "That isn't an API key."}, 400)
     try:
-        async with asking_gemini:
-            if tapped != voice:
-                return JSONResponse({"error": "Another voice was chosen."}, 409)
-            path = await gemini_sample(await right_voice(phone.settings | {"voice": voice}))
+        await gemini.Conversation(key, "", say=log).check()
     except gemini.Problem as e:
-        return JSONResponse({"error": str(e)}, 502)
-    return FileResponse(path, media_type="audio/wav", headers={"Cache-Control": "no-store"})
+        return JSONResponse({"error": str(e)}, 400)
+    save(GEMINI, {"key": key})
+    phone.settings = {"key": key}
+    return state()
 
 
 @mcp.custom_route("/try", methods=["POST"])

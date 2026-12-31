@@ -5,19 +5,15 @@ import array
 import asyncio
 import base64
 import json
-import re
 import time
-import types
-import urllib.parse
-import urllib.request
 
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus, WebSocketException
 
 URL = ("wss://generativelanguage.googleapis.com/ws/"
        "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent")
-LIBRARY = "https://generativelanguage.googleapis.com/v1beta/voices"
-MODELS = ["gemini-4-live", "gemini-live-1"]  # the first one has no daily limit in the free plan
+MODEL = "gemini-live-1"  # the free plan has 20 connections a day
+VOICE, LANGUAGE = "aoede", "en-US"  # where the voice is from. It speaks other languages too
 HEARS, SPEAKS = 16000, 24000  # samples a second
 QUIET = 90       # seconds without a word from anyone until we hang up
 LONGEST = 3600   # seconds that a call may take
@@ -62,36 +58,10 @@ def explain(e, key=""):
     if "location" in low:
         return "Google doesn't offer Gemini's API where this server is."
     if "voice" in low:
-        return "Gemini doesn't know this voice."
+        return "Google doesn't offer the voice Aoede anymore."
     if "is not found" in low or "not supported for" in low:
         return "Your key can't use this model."
     return f"Google ended the connection: {words[:200]}" if words else "Google ended the connection."
-
-
-def find_voice(key, name):
-    """The id and the language of one of Google's voices. Some models take any name and speak
-    with another voice if they don't know it, and without the language all of them sound
-    American. Raises a Problem if there's no such voice, OSError or ValueError if the list
-    can't be read."""
-    plain = lambda text: re.sub(r"[\W_]+", " ", text or "").strip().casefold()
-    found, page = [], ""
-    for _ in range(20):
-        ask = {"type": "prebuilt", "page_size": 1000} | ({"page_token": page} if page else {})
-        request = urllib.request.Request(LIBRARY + "?" + urllib.parse.urlencode(ask), headers={"x-goog-api-key": key})
-        with urllib.request.urlopen(request, timeout=15) as answer:
-            part = json.load(answer)
-        found += [v for v in part.get("voices") or [] if v.get("id") and v.get("type", "prebuilt") == "prebuilt"]
-        page = part.get("next_page_token")
-        if not page:
-            break
-    if not found:
-        raise ValueError("Google sent an empty list")
-    fits = [v for v in found if plain(v["id"]) == plain(name)] or [v for v in found if plain(v.get("display_name")) == plain(name)]
-    if len(fits) == 1:
-        return fits[0]["id"], fits[0].get("language_code") or ""
-    near = [v["id"] for v in fits or found if fits or plain(name) in plain(v["id"] + " " + (v.get("display_name") or ""))][:4]
-    raise Problem(("Several voices have this name" if fits else "Google's library has no voice with this name")
-                  + (": " if fits else ". These are close: " if near else "") + ", ".join(near) + ".")
 
 
 def loudness(sound):
@@ -102,8 +72,8 @@ def loudness(sound):
 class Conversation:
     """One call. open connects, run talks until it's over."""
 
-    def __init__(self, key, model, voice, language, opening, about=None, log=None, pace=None, say=print):
-        self.key, self.model, self.voice, self.language, self.opening = key, model, voice, language, opening
+    def __init__(self, key, opening, about=None, log=None, pace=None, say=print):
+        self.key, self.opening = key, opening
         self.role = FOR_FUN if about is None else FOR_CLAUDE.format(about=about.strip() or "nothing more than the first line.")
         self.log = [] if log is None else log
         self.pace = [] if pace is None else pace
@@ -122,15 +92,12 @@ class Conversation:
         self.mouth = None
 
     def setup(self):
-        ask = {"model": "models/" + self.model,
-               "generationConfig": {"responseModalities": ["AUDIO"]},
+        ask = {"model": "models/" + MODEL,
+               "generationConfig": {"responseModalities": ["AUDIO"], "speechConfig": {
+                   "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": VOICE}}, "languageCode": LANGUAGE}},
                "systemInstruction": {"parts": [{"text": RULES.format(role=self.role)}]},
                "tools": [{"functionDeclarations": [HANG_UP]}],
                "inputAudioTranscription": {}, "outputAudioTranscription": {}}
-        if self.voice:  # or Google chooses
-            ask["generationConfig"]["speechConfig"] = {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": self.voice}}}
-            if self.language:
-                ask["generationConfig"]["speechConfig"]["languageCode"] = self.language
         if not self.plain:
             ask |= {"sessionResumption": {"handle": self.handle} if self.handle else {},
                     "contextWindowCompression": {"triggerTokens": str(REMEMBERS),
@@ -154,12 +121,9 @@ class Conversation:
                     await ws.close()
                 problem = explain(e, self.key)
                 # 1007 means that it doesn't know or like something we sent.
-                if (self.language or not self.plain) and problem.startswith("Google ended") and getattr(getattr(e, "rcvd", None), "code", 0) == 1007:
+                if not self.plain and problem.startswith("Google ended") and getattr(getattr(e, "rcvd", None), "code", 0) == 1007:
                     self.say(f"{problem} Trying it with fewer settings.")
-                    if self.language:
-                        self.language = ""
-                    else:
-                        self.plain = True
+                    self.plain = True
                     continue
                 raise Problem(problem) from e
 
@@ -167,28 +131,10 @@ class Conversation:
         if self.ws:
             await self.ws.close()
 
-    async def sample(self):
-        """The opening as sound, without a call. Raises a Problem if that doesn't work."""
+    async def check(self):
+        """Tells whether the key works, without a call. Raises a Problem if not."""
         await self.open()
-        self.mouth = types.SimpleNamespace(sound=bytearray())
-
-        async def answer():
-            async for message in self.ws:
-                message = json.loads(message)
-                self.take(message)
-                if message.get("serverContent", {}).get("turnComplete"):
-                    return
-        try:
-            await self.ws.send(json.dumps({"realtimeInput": {"text": f"This is a test of your voice. Say only this: “{self.opening}”"}}))
-            await asyncio.wait_for(answer(), 20)
-        except (OSError, asyncio.TimeoutError, WebSocketException) as e:
-            if not self.mouth.sound:
-                raise Problem("Gemini didn't say anything." if isinstance(e, asyncio.TimeoutError) else explain(e, self.key)) from e
-        finally:
-            await self.close()
-        if not self.mouth.sound:
-            raise Problem("Gemini didn't say anything.")
-        return bytes(self.mouth.sound)
+        await self.close()
 
     def tell(self, text):
         self.notes.append(text)

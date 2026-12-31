@@ -193,8 +193,8 @@ With **Ringback** from the store, Claude can ring your phone, and Gemini talks w
 
 1. Install Linphone on the phone that should ring, and make a free account there.
 2. Get Ringback from phoned's store. It compiles a part of itself, so give it a few minutes. Then open it, and enter the
-   same account and an API key from [Google AI Studio](https://aistudio.google.com/apikey), which is free. If you
-   want a certain voice, enter its name from AI Studio. Then tap **Call me now**.
+   same account and an API key from [Google AI Studio](https://aistudio.google.com/apikey), which is free. Then
+   tap **Call me now**.
 3. In Online, tap **Let Claude call me**, and add the address and the key it shows to Claude's
    [connectors](https://claude.ai/customize/connectors).
 
@@ -205,8 +205,9 @@ Then tell Claude: "Call me and tell me a joke."
 - Claude starts the call and tells Gemini what it's about, and reads what was said afterwards.
 - Your voice goes to Google. With a free key, Google may use the calls to improve its products, and people may listen to
   them.
-- After a call, Ringback's page shows how long the pauses were, and how much sound got lost on the way. If the voice
-  stutters, look at the Wi-Fi of both phones, and at the [wake lock](#keep-it-running-on-android) on the server.
+- The free plan is enough for about 20 calls a day.
+- If the voice stutters, or Ringback's page says that the connection was weak, look at the
+  Wi-Fi of both phones, and at the [wake lock](#keep-it-running-on-android) on the server.
 - If it mishears you, hold the phone to your ear or use a headset. On loudspeaker it may hear its own voice too.
 - Focus and silent mode can keep the phone from ringing. For what really matters, have Claude write to you as well.
 
